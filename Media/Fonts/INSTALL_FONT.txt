@@ -1,0 +1,9 @@
+Fira Sans Black font file is NOT redistributed in this archive.
+
+To use the requested font in the WoW 3.3.5 settings UI:
+1. Obtain a licensed copy of Fira Sans Black (Fira Sans is distributed under the SIL Open Font License).
+2. Rename the file to: FiraSans-Black.ttf
+3. Place it here: Interface/AddOns/NotPlater/Media/Fonts/FiraSans-Black.ttf
+4. Restart the WoW client (not just /reload) if the font does not load immediately.
+
+A Blizzard font is used as fallback until FiraSans-Black.ttf is supplied.

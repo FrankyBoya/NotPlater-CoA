@@ -1,0 +1,54 @@
+## Interface: 30300
+## Title: NotPlater - CoA Edition
+## Version: 1.0.0
+## Notes: Customizable nameplates for ArdenWow / Conquest of Azeroth (3.3.5 client)
+## Author: RichSteini (original); Frankyboya (Frankysun) (CoA Edition)
+## SavedVariables: NotPlaterDB
+## OptionalDeps: LibStub, CallbackHandler, LibSharedMedia, Ace3
+
+# Libs
+embeds.xml
+
+# Localisation
+locales.xml
+
+# Core
+NotPlater.lua
+
+# Config and utility functions
+misc\simulator\frame.lua
+misc\configPrototypes.lua
+misc\profileSharing.lua
+misc\config.lua
+misc\configDefaults.lua
+misc\template_data.lua
+misc\utils.lua
+
+# Pixel-perfect native config UI
+UI\Theme.lua
+UI\Components.lua
+UI\NativeOptions.lua
+UI\MainWindow.lua
+
+# Modules
+modules\diagnostics.lua
+modules\filters.lua
+modules\ruleTableEditor.lua
+modules\templates.lua
+modules\nameText.lua
+modules\stacking.lua
+modules\coaNativeSkin.lua
+modules\aura\auras.lua
+
+# NPC data
+misc\npc_data\enUS.lua
+misc\npc_data\deDE.lua
+misc\npc_data\frFR.lua
+misc\npc_data\koKR.lua
+misc\npc_data\zhCN.lua
+misc\npc_data\zhTW.lua
+misc\npc_data\esES.lua
+misc\npc_data\esMX.lua
+misc\npc_data\ruRU.lua
+misc\npc_data\itIT.lua
+misc\npc_data\data.lua
