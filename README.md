@@ -164,4 +164,4 @@ Report bugs and suggestions in [Issues](../../issues). Include the addon version
 ## Credits and license
 
 - **Original NotPlater:** [RichSteini](https://github.com/RichSteini/NotPlater)
-- **CoA Edition:** Frankyboya (Frankysun)
+- **CoA Edition:** [Frankyboya](https://github.com/FrankyBoya) (Frankysun)
