@@ -1,6 +1,36 @@
 -- Native-only scenario host. Presentation is exclusively CoANativeSkin:create/configure.
 if not NotPlater then return end
 local NP=NotPlater
+local function L(key)return NotPlaterLocals and NotPlaterLocals[key] or key end
+local function previewStyle(cfg)
+    local style=cfg.castGlowStyle
+    if style=='static' or style=='soft' or style=='pulse' or style=='pixel' then return style end
+    return 'inherit'
+end
+local function glowLabels()
+    return {inherit=L('Use cast rules'),static=L('Static Border'),soft=L('Soft Glow'),pulse=L('Pulse Glow'),pixel=L('Pixel Glow')}
+end
+function NP:RefreshSimulatorGlowControls()
+    local window=self.simulatorFrame
+    if not window or not window.npGlowCheck or not self.db then return end
+    local cfg=self.db.profile.simulator.general
+    local checked=cfg.showCastGlow~=false
+    window.npGlowCheck:SetChecked(checked)
+    if checked then window.npGlowCheck.mark:Show() else window.npGlowCheck.mark:Hide() end
+    local labels={inherit=L('Inherit'),static=L('Static'),soft=L('Soft'),pulse=L('Pulse'),pixel=L('Pixel')}
+    window.npGlowStyle.label:SetText(labels[previewStyle(cfg)]..'  v')
+end
+function NP:ApplySimulatorCastGlow(frame,profile,rule,important,immune,known)
+    local cfg=profile.simulator.general
+    if cfg.showCastGlow==false then self.Glow:Hide(frame);return end
+    local rules=profile.castBar.statusBar.general
+    local style=previewStyle(cfg)
+    if style=='inherit' then self.Glow:Cast(frame,rules,rule,important,immune,known);return end
+    local category=(rules.glow or {})[important and 'important' or (immune and 'uninterruptible' or (known and 'interruptible' or 'important'))]
+    local override={glowMode=style}
+    for _,key in ipairs({'glowColor','glowThickness','glowSpread','glowAlpha','glowSpeed'}) do override[key]=rule and rule[key] end
+    self.Glow:Show(frame,category,override)
+end
 local function valueForScenario(scenario)
     if scenario=='lowhp' then return 15 end
     if scenario=='shield' then return 100 end
@@ -13,12 +43,10 @@ function NP:SetSimulatorSize()
     local cfg=profile.simulator.size or {}
     local width=math.max(180,math.min(520,tonumber(cfg.width) or 300))
     local height=math.max(96,math.min(320,tonumber(cfg.height) or 150))
-    local buffs=profile.buffs or {}
-    local general=buffs.general or {}
-    local iconGap=tonumber(general.iconSpacing) or 1
-    local rowGap=tonumber(general.rowSpacing) or 2
     local function rowsFor(containerKey, shownIcons)
-        local acfg=buffs[containerKey] or {}
+        local b=NP:AuraSettings(profile,containerKey=='auraFrame1' and 1 or 2)
+        local rowGap=tonumber(b.general.rowSpacing) or 2
+        local acfg=b[containerKey] or {}
         if acfg.enable==false then return 0,0,0 end
         local iw=tonumber(acfg.width) or 26
         local ih=tonumber(acfg.height) or 16
@@ -32,20 +60,21 @@ function NP:SetSimulatorSize()
     local barH=tonumber(profile.healthBar.statusBar.size.height) or 12
     local topPad=26
     local bottomPad=18
-    if (buffs.auraFrame1 or {}).enable~=false then topPad=topPad+math.max(0,debuffH + debuffY) end
-    if (buffs.auraFrame2 or {}).enable~=false then
-        if (buffs.auraFrame2 or {}).anchorTarget=='aurasDebuffs' then
+    if NP:AuraSettings(profile,1).auraFrame1.enable~=false then topPad=topPad+math.max(0,debuffH + debuffY) end
+    if NP:AuraSettings(profile,2).auraFrame2.enable~=false then
+        if NP:AuraSettings(profile,2).auraFrame2.anchorTarget=='aurasDebuffs' then
             topPad=topPad+math.max(0,buffH + buffY)
         else
             topPad=topPad+math.max(0,buffH + buffY)
         end
     end
     height=math.max(height, math.min(320, topPad + barH + bottomPad + 26))
-    self.simulatorFrame:SetSize(width,height)
+    self.simulatorFrame:SetSize(width,height+36)
 end
 function NP:SimulatorReload()
     if not self.simulatorFrame or not self.db then return end
     self:SetSimulatorSize()
+    self:RefreshSimulatorGlowControls()
     local host=self.simulatorFrame.defaultFrame
     local scenario=self.db.profile.simulator.general.previewScenario or 'boss'
     local health=host.defaultHealthFrame
@@ -95,7 +124,7 @@ function NP:ConstructSimulatorFrame()
     local host=CreateFrame('Button','NotPlaterSimulatorDefaultFrame',window)
     window.defaultFrame=host
     host:SetSize(138,28)
-    host:SetPoint('CENTER',window,'CENTER',0,-16)
+    host:SetPoint('CENTER',window,'CENTER',0,2)
     host:EnableMouse(true)
     host:RegisterForClicks('AnyUp')
     host.simulatedTarget=true
@@ -103,6 +132,35 @@ function NP:ConstructSimulatorFrame()
         button.simulatedTarget=not button.simulatedTarget
         NP:SimulatorReload()
     end)
+    local T,U=self.UITheme,self.UIComponents
+    if T and U and U.OpenDropdown then
+        local function changed()
+            NP:SimulatorReload()
+            if NP.InvalidateNativeSettingsCache then NP:InvalidateNativeSettingsCache() end
+        end
+        local check=T:Checkbox(window,0,0,true,function(v)
+            NP.db.profile.simulator.general.showCastGlow=v;changed()
+        end)
+        check:ClearAllPoints();check:SetPoint('BOTTOMLEFT',window,'BOTTOMLEFT',8,7)
+        window.npGlowCheck=check
+        local label=T:Label(window,L('Glow'),13,T.white);label:SetPoint('LEFT',check,'RIGHT',4,0)
+        local selector
+        selector=T:Button(window,'',0,0,100,26,function()
+            local cfg=NP.db.profile.simulator.general
+            local popup=U.OpenDropdown(window,selector,glowLabels(),previewStyle(cfg),function(v)
+                NP.db.profile.simulator.general.castGlowStyle=v;changed()
+            end)
+            if popup then popup:ClearAllPoints();popup:SetPoint('TOPRIGHT',selector,'BOTTOMRIGHT',0,-2);popup:SetClampedToScreen(true) end
+        end)
+        selector:ClearAllPoints();selector:SetPoint('BOTTOMLEFT',window,'BOTTOMLEFT',88,6);selector:SetPoint('BOTTOMRIGHT',window,'BOTTOMRIGHT',-8,6)
+        -- Two horizontal anchors, plus explicit height, keep the control in the footer.
+        T:Font(selector.label,12,T.white)
+        window.npGlowStyle=selector
+        window:SetScript('OnHide',function()
+            if U.nativePopup and U.nativePopup.npAnchor==selector then U.CloseNativePopup() end
+        end)
+        self:RefreshSimulatorGlowControls()
+    end
     -- The visible HP/auras/cast/icons are rendered by the same Native adapter.
     -- This invisible status bar only supplies test HP data to that adapter.
     host.defaultHealthFrame=CreateFrame('StatusBar',nil,host)

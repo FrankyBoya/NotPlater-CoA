@@ -1,5 +1,6 @@
 if not NotPlater or not NotPlater.UITheme then return end
 local T=NotPlater.UITheme
+local function L(key)return NotPlaterLocals and NotPlaterLocals[key] or key end
 local U={};NotPlater.UIComponents=U
 function U.Section(parent,label,x,y,w,h)
  local p=T:Panel(parent,x,y,w,h)
@@ -40,24 +41,67 @@ function U.Scroll(parent,x,y,height,maxOffset,onScroll)
  host.slider=slider
  return host
 end
+local function rgbHex(value)
+ local h=tostring(value or ''):gsub('^#','')
+ if h:match('^%x%x%x%x%x%x$') then return tonumber(h:sub(1,2),16)/255,tonumber(h:sub(3,4),16)/255,tonumber(h:sub(5,6),16)/255 end
+end
+local function openGlowColor(value,apply)
+ if not ColorPickerFrame then return end
+ local r,g,b=rgbHex(value);if not r then r,g,b=1,.75,.2 end
+ local picker=ColorPickerFrame
+ picker:Hide();picker:SetFrameStrata('FULLSCREEN_DIALOG');picker:SetFrameLevel(700);picker.hasOpacity=false;picker.opacityFunc=nil
+ -- Set the starting colour before installing the new callback. Some clients
+ -- fire OnColorSelect from SetColorRGB itself.
+ picker.func=nil;picker.cancelFunc=nil;picker:SetColorRGB(r,g,b)
+ picker.func=function()
+  local rr,gg,bb=picker:GetColorRGB()
+  apply(('%02X%02X%02X'):format(math.floor(rr*255+.5),math.floor(gg*255+.5),math.floor(bb*255+.5)))
+ end
+ picker.cancelFunc=function()apply(value)end
+ picker:Show()
+ -- Apply the initial colour too; OK without dragging still selects it.
+ picker.func()
+end
+local function showGlowColor(swatch,value)
+ local r,g,b=rgbHex(value)
+ if r then swatch:SetVertexColor(r,g,b,1);swatch.inherit:Hide()
+ else swatch:SetVertexColor(.22,.22,.24,1);swatch.inherit:Show() end
+end
+local function glowSwatch(parent,x,y,onClick,onClear)
+ local host=T:Frame(parent,x,y,22,22);T:Border(host)
+ local swatch=T:Quad(host,3,-3,16,16,{.22,.22,.24,1})
+ swatch.inherit=T:Label(host,'–',14,T.muted,'CENTER');swatch.inherit:SetAllPoints(host)
+ local click=CreateFrame('Button',nil,host);click:SetAllPoints(host);click:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ click:SetScript('OnClick',function(_,button)if button=='RightButton' then onClear() else onClick() end end)
+ click:SetScript('OnEnter',function(self)
+  if GameTooltip then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(L('Glow Color'));GameTooltip:AddLine(L('Left click: pick color; right click: inherit'),1,1,1,true);GameTooltip:Show() end
+ end)
+ click:SetScript('OnLeave',function()if GameTooltip then GameTooltip:Hide() end end)
+ return swatch
+end
 -- Native, retained row table: shared by cast/NPC/aura/interrupt/boss editors.
 function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
  local holder=T:Frame(parent,x,y,w,h);T:Border(holder)
  local execute=mode=='executeExtra' or mode=='executeSpec';local spec=mode=='executeSpec';local smart=mode=='smartCC' or mode=='smartDefensive' or mode=='smartOffensive'
  local boss=mode=='boss';local interrupt=mode=='interrupt' or smart
  local npc=mode=='priority' or mode=='highlight' or boss
- local hasNpc=mode=='cast' or mode=='aura' or mode=='auraBuff' or mode=='auraDebuff'
+ local aura=mode=='aura' or mode=='auraBuff' or mode=='auraDebuff'
+ local hasNpc=mode=='cast'
  local highlight=mode=='highlight'
  local colored=not boss and not interrupt
+ local glow=mode=='cast' or mode=='auraBuff' or mode=='auraDebuff' or mode=='aura'
+ local glowValues={inherit=L('Inherit'),off=L('Off'),static=L('Static'),soft=L('Soft'),pulse=L('Pulse'),pixel=L('Pixel')}
  local cols={{'Choose',50},{'Enable',51}}
  if not boss then cols[#cols+1]={'Order',66} end
  cols[#cols+1]={npc and 'NPC ID' or 'Spell ID',96}
  cols[#cols+1]={npc and 'NPC Name' or 'Spell Name',npc and 245 or 185}
- if not boss and not interrupt then cols[#cols+1]={'Rename To',npc and 245 or 168} end
+ if not boss and not interrupt and not aura then cols[#cols+1]={'Rename To',npc and 245 or 168} end
+ if aura then cols[#cols+1]={'Action',100};cols[#cols+1]={'Owner',100};cols[#cols+1]={'Priority',75};cols[#cols+1]={'Size',70} end
  if hasNpc then cols[#cols+1]={'NPC Name',207} end
  if highlight then cols[#cols+1]={'Condition',160};cols[#cols+1]={'Effects',145} end
  if mode=='cast' then cols[#cols+1]={'Cast Scale',67} end
  if colored then cols[#cols+1]={'Color',55} end
+ if glow then cols[#cols+1]={'Glow',95};cols[#cols+1]={'Glow Color',95};cols[#cols+1]={'FX',55} end
  if execute then cols={{'Choose',65},{'Enable',65},{'Order',85},{'Threshold (%)',140}};if spec then cols[#cols+1]={'Specialization',350} end;cols[#cols+1]={'Color',80} end
  local total=0;for _,col in ipairs(cols) do total=total+col[2] end
  local usable=w-25;local xx,widths={},{};local pos=0
@@ -65,7 +109,7 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
  local xField={};for i,col in ipairs(cols) do xField[col[1]]=i end
  T:Quad(holder,4,-4,w-27,33,{.075,.08,.09,1})
  for i,col in ipairs(cols) do
-  local text=T:Label(holder,col[1],12,T.white)
+  local text=T:Label(holder,(col[1]=='Glow' or col[1]=='Glow Color') and L(col[1]) or col[1],12,T.white)
   text:SetPoint('TOPLEFT',holder,'TOPLEFT',xx[i]+9,-9);text:SetWidth(widths[i]-9)
   T:Quad(holder,4+xx[i]+widths[i],-4,1,h-8,{.22,.23,.24,1})
  end
@@ -103,6 +147,9 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
    local eb=T:Input(row,'',xx[index]+4,-3,widths[index]-8,24,function(value)
     if row.index then
      if execute and field=='id' and value~='' then local n=tonumber(value);if not n or n%1~=0 or n<1 or n>99 then refresh();return end end
+     if field=='priority' or field=='size' then
+      local n=tonumber(value);if not n then refresh();return end;value=math.max(field=='size' and 0 or -1000,math.min(field=='size' and 64 or 1000,n))
+     elseif field=='glowColor' and value~='' and not value:match('^#?%x%x%x%x%x%x$') then refresh();return end
      commit(row.index,field,value)
     end
    end)
@@ -147,6 +194,55 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
    eb:SetMaxLetters(5)
    cells.scale=eb
   end
+  if aura then
+   local function auraSelect(field,column,values,default)
+    local col=xField[column]
+    cells[field]=T:Button(row,values[default],xx[col]+3,-3,widths[col]-6,24,function(self)
+     local record=row.index and data[row.index];if not record then return end
+     U.OpenDropdown(holder,self,values,record[field] or default,function(value)
+      for i,r in ipairs(data) do if r==record then commit(i,field,value);break end end;refresh()
+     end)
+    end)
+   end
+   auraSelect('action','Action',{show='Show',hide='Hide',force='Force'},'show')
+   auraSelect('owner','Owner',{any='Any',player='Mine',party='Group',other='Other'},'any')
+   placeInput('priority','Priority');placeInput('size','Size')
+  end
+  if glow then
+   local col=xField.Glow
+   cells.glowMode=T:Button(row,'Inherit',xx[col]+3,-3,widths[col]-6,24,function(self)
+    local record=row.index and data[row.index];if not record then return end
+    U.OpenDropdown(holder,self,glowValues,record.glowMode or 'inherit',function(value)
+     for i,r in ipairs(data) do if r==record then commit(i,'glowMode',value);break end end;refresh()
+    end)
+   end)
+   local colorCol=xField['Glow Color']
+   local function colorTarget(clear)
+    local record=row.index and data[row.index];if not record then return end
+    local profile=NotPlater.db.profile
+    local function apply(value)
+     if NotPlater.db.profile~=profile then return end
+     -- Capture the record, not the recycled visible row index.
+     for i,r in ipairs(data) do if r==record then commit(i,'glowColor',value);refresh();break end end
+    end
+    if clear then apply(nil) else openGlowColor(record.glowColor,apply) end
+   end
+   cells.glowSwatch=glowSwatch(row,xx[colorCol]+math.floor((widths[colorCol]-22)/2),-4,function()colorTarget(false)end,function()colorTarget(true)end)
+   local ix=xField.FX
+   cells.glowDetails=T:Button(row,'Edit',xx[ix]+2,-3,widths[ix]-4,24,function()
+    local record=row.index and data[row.index];if not record then return end
+    local profile=NotPlater.db.profile
+    U.OpenGlowDetails(record,function(values)
+     if NotPlater.db.profile~=profile then return end
+     for i,r in ipairs(data) do
+      if r==record then
+       for _,k in ipairs({'glowThickness','glowSpread','glowAlpha','glowSpeed','uninterruptible'}) do r[k]=values[k] end
+       if onChange then onChange(data) end;refresh();break
+      end
+     end
+    end,mode=='cast')
+   end)
+  end
   if highlight then
    local conditionValues={always='Always',combat='In Combat',casting='Casting',boss='Boss',elite='Elite',lowhp='Low HP (35%)',['lowhp:20']='Low HP (20%)',['lowhp:50']='Low HP (50%)'}
    local effectValues={glow='Glow',border='Border',icon='Icon',['glow,border']='Glow + Border',['glow,icon']='Glow + Icon',['glow,border,icon']='All Effects',none='None'}
@@ -177,20 +273,11 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
    click:SetScript('OnClick',function()
     local record=row.index and data[row.index]
     if not record or not ColorPickerFrame then return end
-    local hx=tostring(record.color or 'FF4040'):gsub('#','')
-    if not hx:match('^%x%x%x%x%x%x$') then hx='FF4040' end
-    local old={tonumber(hx:sub(1,2),16)/255,tonumber(hx:sub(3,4),16)/255,tonumber(hx:sub(5,6),16)/255}
-    local function apply(r,g,b)
-     if not row.index then return end
-     local value=string.format('%02X%02X%02X',math.floor(r*255+.5),math.floor(g*255+.5),math.floor(b*255+.5))
-     commit(row.index,'color',value);refresh()
-    end
-    ColorPickerFrame:Hide();ColorPickerFrame.hasOpacity=false
-    ColorPickerFrame.func=function()apply(ColorPickerFrame:GetColorRGB())end
-    ColorPickerFrame.opacityFunc=nil
-    ColorPickerFrame.cancelFunc=function()apply(unpack(old))end
-    ColorPickerFrame:SetColorRGB(unpack(old))
-    ColorPickerFrame:Show()
+    local profile=NotPlater.db.profile
+    openGlowColor(record.color or 'FF4040',function(value)
+     if NotPlater.db.profile~=profile then return end
+     for i,r in ipairs(data) do if r==record then commit(i,'color',value);refresh();break end end
+    end)
    end)
   end
   T:Quad(row,0,-rowH+1,w-27,1,{.19,.19,.20,1})
@@ -211,16 +298,20 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
     row.fields.enable:SetChecked(record.enabled~=false)
     if checked(index) then row.fields.choose.mark:Show() else row.fields.choose.mark:Hide() end
     if record.enabled~=false then row.fields.enable.mark:Show() else row.fields.enable.mark:Hide() end
-    for _,field in ipairs({'id','name','rename','npc','scale'}) do
+    for _,field in ipairs({'id','name','rename','npc','scale','priority','size'}) do
      local eb=row.fields[field]
      if eb and not eb:HasFocus() then
-      local value=record[field] or (field=='scale' and 1.5 or '')
+      local value=record[field] or (field=='scale' and 1.5 or ((field=='priority' or field=='size') and 0 or ''))
       if field=='name' and value=='' and not npc and not execute and GetSpellInfo and tonumber(record.id) then
        value=GetSpellInfo(tonumber(record.id)) or ''
       end
       eb:SetText(tostring(value))
      end
     end
+    if row.fields.action then row.fields.action.label:SetText(({show='Show',hide='Hide',force='Force'})[record.action or 'show'] or 'Show') end
+    if row.fields.owner then row.fields.owner.label:SetText(({any='Any',player='Mine',party='Group',other='Other'})[record.owner or 'any'] or 'Any') end
+    if row.fields.glowSwatch then showGlowColor(row.fields.glowSwatch,record.glowColor) end
+    if row.fields.glowMode then row.fields.glowMode.label:SetText(glowValues[record.glowMode or 'inherit'] or 'Inherit') end
     if row.fields.condition then
      local values={always='Always',combat='In Combat',casting='Casting',boss='Boss',elite='Elite',lowhp='Low HP (35%)',['lowhp:20']='Low HP (20%)',['lowhp:50']='Low HP (50%)'}
      row.fields.condition.label:SetText(values[record.condition or 'always'] or tostring(record.condition or 'Always'))
@@ -247,7 +338,7 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
  holder:SetScript('OnMouseWheel',function(_,delta)move(-delta)end)
  holder.Add=function()
   local records=getRows() or {}
-  local record={enabled=true,id='',name='',rename='',npc='',color='FF4040',scale=1.5,action=(mode=='aura' or mode=='auraBuff' or mode=='auraDebuff') and 'show' or 'important',condition='always',effects='glow'}
+  local record={enabled=true,id='',name='',rename='',npc='',color='FF4040',scale=1.5,action=aura and 'show' or 'important',condition='always',effects='glow'}
   if boss then record={enabled=true,id='',name=''} end
   if interrupt then record={enabled=true,id='',name=''} end
   if execute then record={enabled=true,id='',name='',color='FFD91A'} end
@@ -271,4 +362,39 @@ function U.Table(parent,mode,x,y,w,h,visible,getRows,onChange)
  holder.Refresh=refresh
  refresh()
  return holder
+end
+
+function U.OpenGlowDetails(record,save,isCast)
+ local f=U.glowDetails
+ if not f then
+  f=T:Frame(UIParent,0,0,430,320);T:Border(f);f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetFrameLevel(620);f:EnableMouse(true);f:ClearAllPoints();f:SetPoint('CENTER',UIParent,'CENTER')
+  U.glowDetails=f
+  local heading=T:Label(f,L('Individual glow overrides'),18,T.gold);heading:SetPoint('TOPLEFT',f,'TOPLEFT',15,-15)
+  local hint=T:Label(f,L('Blank = inherit category settings'),13,T.muted);hint:SetPoint('TOPLEFT',f,'TOPLEFT',15,-43)
+  f.fields={};f.specs={{'glowThickness','Thickness (1–8)',1,8},{'glowSpread','Spread / dash length (1–12)',1,12},{'glowAlpha','Intensity (0–1)',0,1},{'glowSpeed','Animation speed (0.1–5)',.1,5}}
+  for i,spec in ipairs(f.specs) do
+   local y=-70-(i-1)*39
+   local label=T:Label(f,L(spec[2]),14,T.white);label:SetPoint('TOPLEFT',f,'TOPLEFT',15,y-5)
+   f.fields[spec[1]]=T:Input(f,'',240,y,170,30,function()end)
+  end
+  f.immune=T:Checkbox(f,15,-220,false,function(v)f.immuneValue=v end)
+  f.immuneLabel=T:Label(f,L('Also mark as uninterruptible'),13,T.white);f.immuneLabel:SetPoint('TOPLEFT',f,'TOPLEFT',45,-223)
+  f.error=T:Label(f,'',12,{1,.35,.3,1});f.error:SetPoint('TOPLEFT',f,'TOPLEFT',15,-250)
+  T:Button(f,L('Apply'),15,-277,195,30,function()
+   local result={}
+   for _,spec in ipairs(f.specs) do
+    local raw=f.fields[spec[1]]:GetText():match('^%s*(.-)%s*$')
+    if raw~='' then local n=tonumber(raw);if not n or n~=n or n<spec[3] or n>spec[4] then f.error:SetText('Invalid '..spec[2]);return end;result[spec[1]]=n end
+   end
+   if f.isCast then result.uninterruptible=f.immuneValue and true or nil end
+   if f.save then f.save(result) end;f:Hide()
+  end,true)
+  T:Button(f,L('Cancel'),220,-277,195,30,function()f:Hide()end)
+ end
+ f.save=save;f.isCast=isCast;f.error:SetText('')
+ for _,spec in ipairs(f.specs) do f.fields[spec[1]]:SetText(record[spec[1]]~=nil and tostring(record[spec[1]]) or '') end
+ f.immuneValue=record.uninterruptible==true;f.immune:SetChecked(f.immuneValue)
+ if f.immuneValue then f.immune.mark:Show() else f.immune.mark:Hide() end
+ if isCast then f.immune:Show();f.immuneLabel:Show() else f.immune:Hide();f.immuneLabel:Hide() end
+ f:Show()
 end

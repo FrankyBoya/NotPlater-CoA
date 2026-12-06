@@ -1104,7 +1104,7 @@ function ConfigPrototypes:LoadConfigPrototypes()
     }
         ConfigPrototypes.HealthBar.general.args.showAbsorbOverlay = {
         order = 30.5, type = "toggle", name = "Absorb Shield Overlay",
-        desc = "Show a shield overlay inside the health bar. It stays within the bar and uses up to 30% of its width. While a shield is active, the health text can show the shield amount, then return to health when the shield is gone.",
+        desc = "Show a shield overlay inside the health bar. It stays within the bar and uses up to 30% of its width. Health text always displays actual health, not the shield amount.",
     }
     ConfigPrototypes.HealthBar.general.args.bossColorEnabled = {
         order = 31, type = "toggle", name = "Automatic Boss Coloring",
@@ -1717,8 +1717,11 @@ function ConfigPrototypes:LoadConfigPrototypes()
                     name = L["Toggle Simulator Frame"],
                     func = function () NotPlater:ToggleSimulatorFrame() end,
                 },
+                showCastGlow = {order=2.1,type="toggle",name=L["Show cast bar glow in simulator"],desc=L["Simulator glow preview help"],set=function(_,v) NotPlater.db.profile.simulator.general.showCastGlow=v;NotPlater:SimulatorReload() end},
+                castGlowStyle = {order=2.2,type="select",name=L["Cast bar glow preview style"],values={inherit=L["Use cast rules"],static=L["Static Border"],soft=L["Soft Glow"],pulse=L["Pulse Glow"],pixel=L["Pixel Glow"]},set=function(_,v) NotPlater.db.profile.simulator.general.castGlowStyle=v;NotPlater:SimulatorReload() end},
                 sampleName = {order=3,type="input",name="Sample unit name (optional)",width="full"},
                 sampleSpell = {order=4,type="input",name="Sample cast name or Spell ID (optional)",width="full"},
+                sampleNPC = {order=4.1,type="input",name=L["Sample caster NPC name (optional)"] or "Sample caster NPC name (optional)",width="full"},
                 sampleDebuffs = {order=5,type="input",name="Sample debuff IDs (comma separated)",width="full"},
                 sampleBuffs = {order=6,type="input",name="Sample buff IDs (comma separated)",width="full"},
                 sampleHealth = {order=7,type="range",name="Sample HP % (0 = automatic)",min=0,max=100,step=1,width="full"},
@@ -1989,7 +1992,7 @@ function ConfigPrototypes:BuildBuffsArgs(api)
 					name = L["General"],
 					args = {
 						enable = { order = 0, type = "toggle", name = L["Enable"] },
-						showDecimals = { order = 1, type = "toggle", name = L["Show Decimals"] },
+						showDecimals = { order = 1, type = "toggle", name = L["Show Decimals"], desc = L["Aura timer format help"] },
 						hideExternalTimer = { order = 2, type = "toggle", name = L["Hide External Cooldown Text"], desc = L["Hide OmniCC/TullaCC text while the built-in timer is visible."] },
 						name = { order = 3, type = "select", name = L["Font"], values = api.GetFontValues },
 						size = { order = 4, type = "range", name = L["Size"], min = 6, max = 36, step = 1 },
@@ -2089,7 +2092,7 @@ function ConfigPrototypes:BuildBuffsArgs(api)
 					args = {
 						showPlayerAuras = { order = 0, type = "toggle", name = L["Show Player Auras"] },
 						showOtherPlayerAuras = { order = 1, type = "toggle", name = L["Show Other Player Auras"] },
-						showDispellableBuffs = { order = 3, type = "toggle", name = L["Show Dispellable Buffs"] },
+						showDispellableBuffs = { order = 3, type = "toggle", name = L["Show Dispellable Buffs"], desc = L["Dispellable buff visibility help"] },
 						showEnrageBuffs = { order = 4, type = "toggle", name = L["Show Enrage Buffs"] },
 						showMagicBuffs = { order = 5, type = "toggle", name = L["Show Magic Buffs"] },
 						showCrowdControl = { order = 6, type = "toggle", name = L["Show Crowd Control"] },

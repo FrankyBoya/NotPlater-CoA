@@ -94,21 +94,21 @@ local function importantCastColor(cfg, spellName, spellID)
     end
     return nil
 end
-local function tableRowMatches(row,unit,spell,id)
+local function tableRowMatches(row,unit,spell,id,previewNPC)
     if not row or row.enabled==false then return false end
     local wantedID=tostring(row.id or '')
     local wantedName=tostring(row.name or ''):lower()
-    local match=(wantedID~='' and id and tostring(id)==wantedID) or
-        (wantedName~='' and spell and spell:lower()==wantedName)
-    if not match and wantedID~='' and tonumber(wantedID) and type(GetSpellInfo)=='function' then
+    local match
+    if wantedID~='' and id then match=tostring(id)==wantedID
+    else match=wantedName~='' and spell and spell:lower()==wantedName end
+    if not match and not id and wantedID~='' and tonumber(wantedID) and type(GetSpellInfo)=='function' then
         local resolved=GetSpellInfo(tonumber(wantedID))
         match=resolved and spell and resolved:lower()==spell:lower()
     end
     if not match then return false end
     local npc= tostring(row.npc or ''):lower()
     if npc~='' then
-        if not unit or not UnitName then return false end
-        local actual=UnitName(unit)
+        local actual=previewNPC or (unit and UnitName and UnitName(unit))
         if not actual or actual:lower()~=npc then return false end
     end
     return true
@@ -150,15 +150,15 @@ local function manualUninterruptible(cfg,spell,id)
     return hasToken(cfg.uninterruptibleSpells,spell,id)
 end
 local customCastCache={source=nil,rules={}}
-local function getCustomCastRule(cfg,unit,spell,id,simulatedTarget)
+local function getCustomCastRule(cfg,unit,spell,id,simulatedTarget,previewNPC)
     if cfg and type(cfg.castTableRows)=='table' then
         for _,row in ipairs(cfg.castTableRows) do
-            if tableRowMatches(row,unit,spell,id) then
+            if tableRowMatches(row,unit,spell,id,previewNPC) then
                 local condition=row.condition or 'always'
                 if (condition~='combat' or (unit and UnitAffectingCombat and UnitAffectingCombat(unit))) and
                    (condition~='target' or simulatedTarget or (unit and UnitIsUnit and UnitIsUnit(unit,'target'))) then
                     return {action=row.action or 'important',scale=math.max(1,math.min(10,tonumber(row.scale) or 1.5)),
-                        color=rowColor(row.color),rename=tostring(row.rename or '')}
+                        color=rowColor(row.color),rename=tostring(row.rename or ''),glowMode=row.glowMode,glowColor=row.glowColor,glowThickness=row.glowThickness,glowSpread=row.glowSpread,glowAlpha=row.glowAlpha,glowSpeed=row.glowSpeed,important=row.important,uninterruptible=row.uninterruptible}
                 end
             end
         end
@@ -843,6 +843,7 @@ local function hideLegacyPreview(host, overlay)
     end
 end
 
+local muted=setmetatable({}, {__mode='k'})
 local function muteNative(host)
     -- Do not hide the host: our overlay is its child and must follow its position.
     -- Native driver may Show() original parts; keep visual alpha zero.
@@ -850,12 +851,13 @@ local function muteNative(host)
     for _,key in ipairs({'healthBar','powerBar','castBar','BuffFrame','ClassificationFrame',
                          'LevelFrame','RaidTargetFrame','aggroHighlight'}) do
         local obj=host[key]
-        if obj and obj.SetAlpha and (not obj.GetAlpha or obj:GetAlpha() ~= 0) then obj:SetAlpha(0) end
+        if obj and obj.SetAlpha and (not obj.GetAlpha or obj:GetAlpha() ~= 0) then if muted[obj]==nil then muted[obj]=obj.GetAlpha and obj:GetAlpha() or 1 end;obj:SetAlpha(0) end
     end
     for _,key in ipairs({'name','Name','nameText','NameText','levelText',
                          'ClassificationFrame','RaidTargetFrame'}) do
         local region=host[key]
         if region and region.SetAlpha and (not region.GetAlpha or region:GetAlpha()~=0) then
+            if muted[region]==nil then muted[region]=region.GetAlpha and region:GetAlpha() or 1 end
             region:SetAlpha(0)
         end
     end
@@ -866,6 +868,8 @@ local function clearNativeCast(root)
     if not root or not root.np then return end
     root.npCastStart, root.npCastEnd, root.npCastChannel = nil, nil, nil
     local p = root.np
+    NP.Glow:Hide(p.cast)
+    root.npCastData=nil
     for _,item in ipairs({p.cast, p.castText, p.castTime, p.castIcon, p.castShield}) do
         if item then item:Hide() end
     end
@@ -933,7 +937,7 @@ local function create(host)
         -- Do not throttle this visibility guard: 120ms polling caused the
         -- stock nameplate to flash behind the custom skin. muteNative only
         -- writes alpha when a native element has become visible again.
-        if self.npNativeHost then
+        if native.started and self.npNativeHost then
             muteNative(self.npNativeHost)
         end
     end)
@@ -1312,8 +1316,10 @@ local function update(root,unit,profile)
         (cls=='elite' or cls=='rareelite' or cls=='rare') and
         nested(profile,'icons','eliteIcon','general','enable')~=false
     if showElite then p.elite:Show() else p.elite:Hide() end
+    root.npCastData=nil
     local castcfg=nested(profile,'castBar','statusBar','general') or {}
     local castname,_,_,icon,startMS,endMS,_,_,notInterruptible
+    if NP.Diagnostics then NP.Diagnostics:Count('Cast API scans') end
     if type(UnitCastingInfo)=='function' then
         castname,_,_,icon,startMS,endMS,_,_,notInterruptible=UnitCastingInfo(unit)
     end
@@ -1340,16 +1346,17 @@ local function update(root,unit,profile)
         if castRule and castRule.rename and castRule.rename~='' then p.castText:SetText(castRule.rename) end
         if castRule and castRule.action=='hide' then clearNativeCast(root); return end
         local important=not castcfg.castTableRows and hasToken(castcfg.importantSpells,castname,spellID)
-        if castRule then important=castRule.action=='important' end
+        if castRule then important=castRule.important==true or (castRule.important==nil and castRule.action=='important') end
         local stop=manualUninterruptible(castcfg,castname,spellID)
         -- Confirmed uninterruptible casts take precedence over important-cast
         -- highlighting. Only a *true* API flag is trusted; nil means unknown.
         local immune=stop or (castcfg.autoUninterruptible~=false and notInterruptible==true) or
-            (castRule and castRule.action=='uninterruptible')
+            (castRule and (castRule.uninterruptible==true or castRule.action=='uninterruptible'))
         local color=immune and (castcfg.uninterruptibleColor or {0.5,0.5,0.5,1}) or
                     (important and (importantCastColor(castcfg,castname,spellID) or castcfg.importantColor) or castcfg.color)
         if castRule and castRule.color and not immune then color=castRule.color end
         p.cast:SetStatusBarColor(rgb(color,{1,.7,0,1}))
+        root.npCastData={name=castname,texture=icon,st=startMS,en=endMS,immune=immune,known=notInterruptible==false,rule=castRule,important=important,id=spellID}
         p.cast:Show()
     else
         clearNativeCast(root)
@@ -1525,6 +1532,57 @@ local function renderRange(p,cfg,distance)
     p.rangeText:SetTextColor(rgb(bucket and bucket.textColor or nested(cfg,'text','general','color'),{1,1,1,1}))
     showIf(p.range,barOn);showIf(p.rangeText,textOn)
 end
+local function configureAuraEntry(entry,b)
+            local function configureAuraLabel(label, section, defaultAnchor)
+                local settings=b[section] or {}
+                local general=settings.general or {}
+                applyFont(label,general,settings.shadow)
+                label:SetTextColor(rgb(general.color,{1,1,1,1}))
+                local anchor=(settings.position and settings.position.anchor) or defaultAnchor
+                local valid={TOP=true,BOTTOM=true,LEFT=true,RIGHT=true,CENTER=true,
+                    TOPLEFT=true,TOPRIGHT=true,BOTTOMLEFT=true,BOTTOMRIGHT=true}
+                if not valid[anchor] then anchor=defaultAnchor end
+                local opposite={TOP='BOTTOM',BOTTOM='TOP',LEFT='RIGHT',RIGHT='LEFT',
+                    TOPLEFT='BOTTOMRIGHT',TOPRIGHT='BOTTOMLEFT',
+                    BOTTOMLEFT='TOPRIGHT',BOTTOMRIGHT='TOPLEFT',CENTER='CENTER'}
+                local pos=settings.position or {}
+                label:ClearAllPoints()
+                label:SetPoint(opposite[anchor] or anchor,entry.frame,anchor,
+                    tonumber(pos.xOffset) or 0,tonumber(pos.yOffset) or 0)
+                if section~='stackCounter' and general.enable==false then label:Hide() else label:Show() end
+            end
+            configureAuraLabel(entry.timer,'auraTimer','CENTER')
+            configureAuraLabel(entry.stacks,'stackCounter','BOTTOMRIGHT')
+            entry.swipe:SetVertexColor(rgb(nested(b,'swipeAnimation','color'),{0,0,0,.58}))
+end
+local function createAuraEntry(p,g,i,b)
+            local box=CreateFrame('Frame',nil,p.auraContainers[g])
+            box:EnableMouse(false)
+            local icon=box:CreateTexture(nil,'BORDER')
+            icon:SetAllPoints(box)
+            -- Native counterpart of the old NotPlater's vertical aura swipe.
+            -- A dark progress region sits ABOVE the icon but BELOW timer text.
+            local swipe=box:CreateTexture(nil,'ARTWORK')
+            swipe:SetTexture(WHITE)
+            swipe:SetVertexColor(0,0,0,.58)
+            swipe:SetPoint('BOTTOMLEFT',box,'BOTTOMLEFT',0,0)
+            swipe:SetPoint('BOTTOMRIGHT',box,'BOTTOMRIGHT',0,0)
+            swipe:SetHeight(0.001)
+            swipe:Hide()
+            local ruleBorder=box:CreateTexture(nil,'OVERLAY')
+            ruleBorder:SetTexture('Interface\\Buttons\\WHITE8X8')
+            ruleBorder:SetAllPoints(box)
+            ruleBorder:Hide()
+            local timer=box:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
+            timer:SetPoint('CENTER',box,'CENTER',0,0)
+            local stacks=box:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
+            stacks:SetPoint('BOTTOMRIGHT',box,'BOTTOMRIGHT',1,0)
+            box:Hide()
+            local entry={frame=box,icon=icon,swipe=swipe,timer=timer,stacks=stacks,ruleBorder=ruleBorder}
+            if NP.Diagnostics then NP.Diagnostics:Count('Aura cells created') end
+            p.aurasV8[g][i]=entry
+            return entry
+end
 local function newIcon(root)
     local t=root:CreateTexture(nil,'OVERLAY')
     t:SetTexture(WHITE)
@@ -1547,22 +1605,6 @@ local function updateNativeAbsorb(p, amount, maxHP)
     p.absorb:SetHeight(height)
     p.absorb:Show()
     return true
-end
-
--- Same formats as the HP text; the percentage denotes Absorb / MaxHP.
-local function formatAbsorbText(amount, maximum, cfg)
-    local fmt = cfg.displayType or 'both'
-    local percentValue = math.max(0,amount)/math.max(1,maximum)*100
-    local percent = cfg.showDecimalPercent and string.format('%.1f%%', percentValue)
-        or string.format('%d%%', math.floor(percentValue))
-    local number = formatHP(amount)
-    if fmt == 'percent' or fmt == 'perc' then return percent end
-    if fmt == 'bothSpace' then return number .. ' ' .. percent end
-    if fmt == 'bothDash' then return number .. ' - ' .. percent end
-    if fmt == 'both' then return number .. ' (' .. percent .. ')' end
-    if fmt == 'minmax' then return number .. ' / ' .. formatHP(maximum) end
-    if fmt == 'minmaxpercent' then return number .. ' / ' .. formatHP(maximum) .. ' (' .. percent .. ')' end
-    return number
 end
 
 local function crown(tex,rare)
@@ -1648,31 +1690,7 @@ create=function(host)
     p.auraContainers={CreateFrame('Frame',nil,root),CreateFrame('Frame',nil,root)}
     for g=1,2 do
         p.auraContainers[g]:EnableMouse(false)
-        for i=1,20 do
-            local box=CreateFrame('Frame',nil,p.auraContainers[g])
-            box:EnableMouse(false)
-            local icon=box:CreateTexture(nil,'BORDER')
-            icon:SetAllPoints(box)
-            -- Native counterpart of the old NotPlater's vertical aura swipe.
-            -- A dark progress region sits ABOVE the icon but BELOW timer text.
-            local swipe=box:CreateTexture(nil,'ARTWORK')
-            swipe:SetTexture(WHITE)
-            swipe:SetVertexColor(0,0,0,.58)
-            swipe:SetPoint('BOTTOMLEFT',box,'BOTTOMLEFT',0,0)
-            swipe:SetPoint('BOTTOMRIGHT',box,'BOTTOMRIGHT',0,0)
-            swipe:SetHeight(0.001)
-            swipe:Hide()
-            local ruleBorder=box:CreateTexture(nil,'OVERLAY')
-            ruleBorder:SetTexture('Interface\\Buttons\\WHITE8X8')
-            ruleBorder:SetAllPoints(box)
-            ruleBorder:Hide()
-            local timer=box:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
-            timer:SetPoint('CENTER',box,'CENTER',0,0)
-            local stacks=box:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
-            stacks:SetPoint('BOTTOMRIGHT',box,'BOTTOMRIGHT',1,0)
-            box:Hide()
-            p.aurasV8[g][i]={frame=box,icon=icon,swipe=swipe,timer=timer,stacks=stacks,ruleBorder=ruleBorder}
-        end
+
     end
 
     -- Draw-order fix: a StatusBar is a child Frame, and all of its regions
@@ -1875,8 +1893,8 @@ configure=function(root,profile)
     p.absorb:SetVertexColor(.7,.85,1,.55)
     p.absorb:Hide()
     if timing then diag:Stop('Native/configure/target layout',phase);phase=diag:Start() end
-    local b=profile.buffs or {}
     for g=1,2 do
+        local b=NP:AuraSettings(profile,g)
         local cf=b[g==1 and 'auraFrame1' or 'auraFrame2'] or {}
         local container=p.auraContainers[g]
         container:SetAlpha(math.max(0,math.min(1,tonumber(nested(b,'general','alpha')) or 1)))
@@ -1889,7 +1907,7 @@ configure=function(root,profile)
         local outer=(vertical=='TOP' and 'BOTTOM' or (vertical=='BOTTOM' and 'TOP' or 'CENTER'))
         if grow=='LEFT' then outer=outer..(outer=='CENTER' and '' or 'RIGHT')
         elseif grow~='CENTER' then outer=outer..(outer=='CENTER' and '' or 'LEFT') end
-        local reference=(g==2 and cf.anchorTarget=='aurasDebuffs') and p.auraContainers[1] or p.health
+        local reference=(g==2 and cf.anchorTarget=='aurasDebuffs') and p.auraContainers[1] or (cf.anchorTarget=='castBar' and p.cast or p.health)
         container:ClearAllPoints()
         container:SetPoint(outer,reference,anchor,cf.xOffset or 0,cf.yOffset or 0)
         local iw=tonumber(cf.width) or 26
@@ -1917,26 +1935,7 @@ configure=function(root,profile)
             entry.frame:SetPoint('BOTTOM',container,'BOTTOM',x,y)
             -- Native text uses the exact existing aura font, shadow and anchor settings.
             -- This is also called by the native simulator's configure path.
-            local function configureAuraLabel(label, section, defaultAnchor)
-                local settings=b[section] or {}
-                local general=settings.general or {}
-                applyFont(label,general,settings.shadow)
-                label:SetTextColor(rgb(general.color,{1,1,1,1}))
-                local anchor=(settings.position and settings.position.anchor) or defaultAnchor
-                local valid={TOP=true,BOTTOM=true,LEFT=true,RIGHT=true,CENTER=true,
-                    TOPLEFT=true,TOPRIGHT=true,BOTTOMLEFT=true,BOTTOMRIGHT=true}
-                if not valid[anchor] then anchor=defaultAnchor end
-                local opposite={TOP='BOTTOM',BOTTOM='TOP',LEFT='RIGHT',RIGHT='LEFT',
-                    TOPLEFT='BOTTOMRIGHT',TOPRIGHT='BOTTOMLEFT',
-                    BOTTOMLEFT='TOPRIGHT',BOTTOMRIGHT='TOPLEFT',CENTER='CENTER'}
-                local pos=settings.position or {}
-                label:ClearAllPoints()
-                label:SetPoint(opposite[anchor] or anchor,entry.frame,anchor,
-                    tonumber(pos.xOffset) or 0,tonumber(pos.yOffset) or 0)
-                if section~='stackCounter' and general.enable==false then label:Hide() else label:Show() end
-            end
-            configureAuraLabel(entry.timer,'auraTimer','CENTER')
-            configureAuraLabel(entry.stacks,'stackCounter','BOTTOMRIGHT')
+            configureAuraEntry(entry,b)
         end
     end
     -- The simulator does not execute update(unit), so establish the same
@@ -1950,30 +1949,33 @@ configure=function(root,profile)
     if timing then diag:Stop('Native/configure/auras + layers',phase) end
 end
 local auraRuleCache={source=nil,rules={}}
+local auraRowIndexes=setmetatable({}, {__mode="k"})
 local function getAuraRule(profile,name,id,g)
-    local tracking=nested(profile,'buffs','tracking') or {}
+    local tracking=NP:AuraSettings(profile,g).tracking or {}
     local selected=tracking[g==1 and 'auraDebuffTableRows' or 'auraBuffTableRows']
     if type(selected)=='table' then
-        for _,row in ipairs(selected) do
-            if row.enabled~=false then
-                local key=tostring(row.id or '')
-                local spellName=tostring(row.name or '')
-                if (key~='' and id and key==tostring(id)) or
-                    (key=='' and name and spellName~='' and spellName:lower()==name:lower()) then
-                    local h=tostring(row.color or ''):gsub('^#','')
-                    local borderColor
-                    if h:match('^%x%x%x%x%x%x$') then
-                        borderColor={tonumber(h:sub(1,2),16)/255,
-                            tonumber(h:sub(3,4),16)/255,tonumber(h:sub(5,6),16)/255,1}
+        local index=auraRowIndexes[selected]
+        if not index or index.epoch~=native.configureEpoch then
+            index={epoch=native.configureEpoch,ids={},names={}}
+            for pos,row in ipairs(selected) do
+                if row.enabled~=false then
+                    local idKey=tostring(row.id or '');local nameKey=tostring(row.name or ''):lower()
+                    local map,key=index.ids,idKey
+                    if key=='' then map,key=index.names,nameKey end
+                    if key~='' and not map[key] then
+                        map[key]={pos=pos,rule={action=row.action or 'show',priority=tonumber(row.priority) or 0,
+                            owner=row.owner or 'any',size=tonumber(row.size) or 0,borderColor=rowColor(row.color),glowMode=row.glowMode,glowColor=row.glowColor,glowThickness=row.glowThickness,glowSpread=row.glowSpread,glowAlpha=row.glowAlpha,glowSpeed=row.glowSpeed,important=row.important,uninterruptible=row.uninterruptible}}
                     end
-                    return {action=row.action or 'show',priority=tonumber(row.priority) or 0,
-                        owner=row.owner or 'any',size=tonumber(row.size) or 0,borderColor=borderColor}
                 end
             end
+            auraRowIndexes[selected]=index
         end
+        local x=id and index.ids[tostring(id)];local y=name and index.names[name:lower()]
+        if x and (not y or x.pos<y.pos) then return x.rule end
+        if y then return y.rule end
         return nil
     end
-    local source=nested(profile,'buffs','tracking','customRules') or ''
+    local source=nested(NP:AuraSettings(profile,g),'tracking','customRules') or ''
     if auraRuleCache.source~=source then
         local rules={}
         for line in tostring(source):gmatch('[^\r\n]+') do
@@ -2003,92 +2005,74 @@ local function getAuraRule(profile,name,id,g)
     return (id and auraRuleCache.rules[tostring(id):lower()]) or
            (name and auraRuleCache.rules[name:lower()])
 end
+local auraRoster={at=-math.huge,guids={}}
+local function auraCasterKind(caster)
+    if not caster or type(UnitExists)~='function' or not UnitExists(caster) then return 'unknown' end
+    local guid=type(UnitGUID)=='function' and UnitGUID(caster)
+    local now=GetTime()
+    if now-auraRoster.at>=1 then
+        local guids={}
+        local function add(unit,kind) local id=type(UnitGUID)=='function' and UnitGUID(unit);if id then guids[id]=kind end end
+        for i=1,4 do add('party'..i,'party');add('partypet'..i,'party') end
+        for i=1,40 do add('raid'..i,'party');add('raidpet'..i,'party') end
+        add('player','mine');add('pet','mine');auraRoster.guids=guids;auraRoster.at=now
+    end
+    if guid and auraRoster.guids[guid] then return auraRoster.guids[guid] end
+    if UnitIsUnit and (UnitIsUnit(caster,'player') or UnitIsUnit(caster,'pet')) then return 'mine' end
+    if type(UnitIsPlayer)=='function' and UnitIsPlayer(caster) then return 'other-player' end
+    if type(UnitPlayerControlled)=='function' then return UnitPlayerControlled(caster) and 'other-player' or 'npc' end
+    return 'unknown'
+end
 local function auraOwnerMatches(rule,caster,previewKind)
     if not rule or not rule.owner or rule.owner=='any' then return true end
-    if previewKind then
-        if rule.owner=='player' then return previewKind=='mine' end
-        if rule.owner=='party' then return previewKind=='mine' or previewKind=='party' end
-        if rule.owner=='other' then return previewKind~='mine' and previewKind~='party' end
-        return true
-    end
-    local mine=caster and UnitIsUnit and
-        (UnitIsUnit(caster,'player') or UnitIsUnit(caster,'pet'))
-    if rule.owner=='player' then return not not mine end
-    local party=false
-    if caster and UnitIsUnit then
-        for i=1,4 do if UnitIsUnit(caster,'party'..i) then party=true;break end end
-        if not party then for i=1,40 do
-            if UnitIsUnit(caster,'raid'..i) then party=true;break end
-        end end
-    end
-    if rule.owner=='party' then return not not (mine or party) end
-    if rule.owner=='other' then return not (mine or party) end
+    local kind=previewKind or auraCasterKind(caster)
+    if rule.owner=='player' then return kind=='mine' end
+    if rule.owner=='party' then return kind=='mine' or kind=='party' end
+    if rule.owner=='other' then return kind~='mine' and kind~='party' end
     return true
 end
 
--- UnitIsPlayer() returns false for player pets. Treat player-controlled
--- guardians/pets as player-owned sources, never as ordinary NPC casters.
--- When the owner cannot be resolved, fail closed for hostile debuffs if the
--- user has disabled other players' effects.
-local function auraCasterKind(caster)
-    if not caster or type(UnitExists)~='function' or not UnitExists(caster) then return 'unknown' end
-    if type(UnitIsUnit)=='function' then
-        if UnitIsUnit(caster,'player') or UnitIsUnit(caster,'pet') then return 'mine' end
-        for i=1,4 do
-            if UnitIsUnit(caster,'party'..i) or UnitIsUnit(caster,'partypet'..i) or
-               UnitIsUnit(caster,'party'..i..'pet') then return 'other-player' end
-        end
-        for i=1,40 do
-            if UnitIsUnit(caster,'raid'..i) or UnitIsUnit(caster,'raidpet'..i) or
-               UnitIsUnit(caster,'raid'..i..'pet') then return 'other-player' end
-        end
-    end
-    if type(UnitIsPlayer)=='function' and UnitIsPlayer(caster) then return 'other-player' end
-    if type(UnitPlayerControlled)=='function' then
-        if UnitPlayerControlled(caster) then return 'other-player' end
-        return 'npc'
-    end
-    -- Without UnitPlayerControlled there is no reliable distinction between
-    -- a hostile NPC and a foreign pet. Unknown is safer than a false NPC.
-    return 'unknown'
+local function auraTrackingFlag(auto,legacy,key)
+    local value=auto[key]
+    if value==nil then value=legacy[key] end
+    return value
 end
+local function isDispellableType(typ)
+    return typ=='Magic' or typ=='Curse' or typ=='Poison' or typ=='Disease'
+end
+local function explicitDispelBuff(profile,g,typ,duration,unit,previewKind,previewPlayer)
+    if g~=2 or not isDispellableType(typ) then return false end
+    local tracking=NP:AuraSettings(profile,g).tracking or {}
+    local own=tracking.buffTracking or tracking
+    local legacy=tracking.automatic or {};local auto=own.automatic or legacy
+    if (own.mode or tracking.mode)=='MANUAL' or auraTrackingFlag(auto,legacy,'showDispellableBuffs')~=true then return false end
+    if typ=='Magic' and auraTrackingFlag(auto,legacy,'showMagicBuffs')==false then return false end
+    if auraTrackingFlag(auto,legacy,'onlyShortDispellableOnPlayers') and (previewPlayer or (not previewKind and UnitIsPlayer and UnitIsPlayer(unit))) and (not duration or duration<=0 or duration>60) then return false end
+    return true
+end
+local auraSourceKeys={mine='showPlayerAuras',party='showPartyRaidAuras',
+    ['other-player']='showOtherPlayerAuras',npc='showOtherNPCAuras',unknown='showUnknownSourceAuras'}
 local function auraAllowed(profile,g,name,id,caster,unit,customRule,debuffType,duration,previewKind,previewPlayer)
-    local tracking=nested(profile,'buffs','tracking') or {}
-    local auto=tracking.automatic or {}
+    local tracking=NP:AuraSettings(profile,g).tracking or {}
     local isBuff=g==2
-    local kind=previewKind or auraCasterKind(caster)
-    if kind=='party' then kind='other-player' end
-    local mine=kind=='mine'
-    if not isBuff and auto.showOtherPlayerAuras==false and kind~='mine' and kind~='npc' then
-        if NP.Diagnostics then NP.Diagnostics:Count('Aura foreign or unknown debuffs blocked');NP.Diagnostics:Count(kind=='other-player' and 'Aura foreign player/pet blocked' or 'Aura unknown source blocked') end
-        return false
-    end
-    if mine then
-        if auto.showPlayerAuras==false then return false end
-    elseif kind=='other-player' then
-        if auto.showOtherPlayerAuras==false then
-            if NP.Diagnostics then NP.Diagnostics:Count('Aura foreign or unknown debuffs blocked');NP.Diagnostics:Count('Aura foreign player/pet blocked') end
-            return false
-        end
-    elseif kind=='unknown' then
-        if not isBuff and auto.showOtherPlayerAuras==false then return false end
-        if auto.showOtherNPCAuras==false then return false end
-    elseif auto.showOtherNPCAuras==false then
-        return false
-    end
+    local own=tracking[isBuff and 'buffTracking' or 'debuffTracking'] or tracking
+    local legacy=tracking.automatic or {}
+    local auto=own.automatic or legacy
     if customRule and auraOwnerMatches(customRule,caster,previewKind) and customRule.action=='hide' then return false end
     local lists=tracking.lists or {}
-    -- Actual v3.2.4 profile keys live directly in buffs.tracking,
-    -- not only in buffs.tracking.lists.
-    local blacklist=tracking[isBuff and 'blacklistBuffs' or 'blacklistDebuffs']
-        or lists[isBuff and 'blacklistBuffs' or 'blacklistDebuffs'] or {}
-    local whitelist=tracking[isBuff and 'extraBuffs' or 'extraDebuffs']
-        or lists[isBuff and 'extraBuffs' or 'extraDebuffs'] or {}
+    -- Current UI writes tracking.lists; older profiles may store lists
+    -- directly under tracking or buffs. An explicitly empty current list
+    -- must win over an obsolete list so that deleting entries works.
+    local blacklistKey=isBuff and 'blacklistBuffs' or 'blacklistDebuffs'
+    local whitelistKey=isBuff and 'extraBuffs' or 'extraDebuffs'
+    local b=NP:AuraSettings(profile,g)
+    local blacklist=lists[blacklistKey] or tracking[blacklistKey] or b[blacklistKey]
+    local whitelist=lists[whitelistKey] or tracking[whitelistKey] or b[whitelistKey]
     local function matches(entries)
         if type(entries)~='table' then return false end
         for _,entry in pairs(entries) do
             if type(entry)=='table' then
-                if (entry.spellID and tonumber(entry.spellID)==tonumber(id)) or
+                if (id and tonumber(id) and tonumber(entry.spellID)==tonumber(id)) or
                    (entry.name and name and entry.name:lower()==name:lower()) then return true end
             elseif tostring(entry)==tostring(id) or
                    (name and tostring(entry):lower()==name:lower()) then return true end
@@ -2096,24 +2080,37 @@ local function auraAllowed(profile,g,name,id,caster,unit,customRule,debuffType,d
         return false
     end
     if matches(blacklist) then return false end
+    if customRule and customRule.action=='force' and auraOwnerMatches(customRule,caster,previewKind) then return true end
+    if matches(whitelist) then return true end
+    -- Explicit dispel visibility is independent of caster and player spellbook.
+    -- Blacklist, explicit Hide, manual mode and short-only policy still apply.
+    if explicitDispelBuff(profile,g,debuffType,duration,unit,previewKind,previewPlayer) then return true end
+    local kind=previewKind or auraCasterKind(caster)
+    local sourceKey=auraSourceKeys[kind] or 'showUnknownSourceAuras'
+    local allowed=auraTrackingFlag(auto,legacy,sourceKey)
+    -- Fallback for unnormalized legacy profiles (including imported previews).
+    if allowed==nil and kind=='party' then allowed=auraTrackingFlag(auto,legacy,'showOtherPlayerAuras') end
+    if allowed==nil and (kind=='unknown' or sourceKey=='showUnknownSourceAuras') then
+        allowed=auraTrackingFlag(auto,legacy,'showOtherNPCAuras')~=false and (isBuff or auraTrackingFlag(auto,legacy,'showOtherPlayerAuras')~=false)
+    end
+    if allowed==false then return false end
+
     if customRule and customRule.action=='show' and auraOwnerMatches(customRule,caster,previewKind) then return true end
     if matches(whitelist) then return true end
-    if tracking.mode=='MANUAL' then return false end
+    if (own.mode or tracking.mode)=='MANUAL' then return false end
     if isBuff then
         local dispellable=debuffType=='Magic' or debuffType=='Curse' or debuffType=='Poison' or debuffType=='Disease'
-        if dispellable and auto.showDispellableBuffs==false then return false end
-        if debuffType=='Magic' and auto.showMagicBuffs==false then return false end
-        if debuffType=='Enrage' and auto.showEnrageBuffs==false then return false end
-        if dispellable and auto.onlyShortDispellableOnPlayers and (previewPlayer or (not previewKind and UnitIsPlayer and UnitIsPlayer(unit))) and (not duration or duration<=0 or duration>60) then return false end
+        if dispellable and auraTrackingFlag(auto,legacy,'showDispellableBuffs')==false then return false end
+        if debuffType=='Magic' and auraTrackingFlag(auto,legacy,'showMagicBuffs')==false then return false end
+        if debuffType=='Enrage' and auraTrackingFlag(auto,legacy,'showEnrageBuffs')==false then return false end
+        if dispellable and auraTrackingFlag(auto,legacy,'onlyShortDispellableOnPlayers') and (previewPlayer or (not previewKind and UnitIsPlayer and UnitIsPlayer(unit))) and (not duration or duration<=0 or duration>60) then return false end
     end
-    if auto.showCrowdControl==false and hasToken(nested(profile,'smartAuras','cc'),name,id) then return false end
-    -- UnitAura's caster may be player, pet, partyN, nameplateN or nil.
-    -- Test the actual caster identity instead of treating every foreign
-    -- player as an NPC (which ignored Show Other Player Auras).
-    -- Ownership visibility was enforced above, before any allow-list override.
-    if (previewKind and not previewPlayer) or (not previewKind and UnitIsPlayer and not UnitIsPlayer(unit)) then
-        if isBuff and auto.showNpcBuffs==false then return false end
-        if not isBuff and auto.showNpcDebuffs==false then return false end
+    if auraTrackingFlag(auto,legacy,'showCrowdControl')==false and hasToken(nested(NP:AuraSettings(profile,g),'smart','cc'),name,id) then return false end
+    local playerTarget=previewKind and not not previewPlayer or (not previewKind and UnitIsPlayer and UnitIsPlayer(unit))
+    if playerTarget then
+        if auraTrackingFlag(auto,legacy,'showAurasOnPlayers')==false then return false end
+    elseif (previewKind or UnitIsPlayer) then
+        if auraTrackingFlag(auto,legacy,isBuff and 'showNpcBuffs' or 'showNpcDebuffs')==false then return false end
     end
     return true
 end
@@ -2122,29 +2119,49 @@ local function stackVisible(b, g)
     if value==nil then value=nested(b,'stackCounter','general','enable') end
     return value~=false
 end
+function NP:FormatAuraTime(left,decimals)
+    if left<=0 then return '' end
+    if left>=60 or (decimals and left>=59.95) then
+        local seconds=math.ceil(left)
+        return string.format('%d:%02d',floor(seconds/60),seconds%60)
+    end
+    if decimals then return string.format('%.1f',left) end
+    local seconds=math.ceil(left)
+    if seconds>=60 then return '1:00' end
+    return tostring(seconds)
+end
 local function updateAuraTimes(root,profile)
-    local cfg=nested(profile,'buffs','auraTimer','general') or {}
-    local swipeConfig=nested(profile,'buffs','swipeAnimation') or {}
     local now=GetTime()
     for g=1,2 do
+        local b=NP:AuraSettings(profile,g)
+        local cfg=nested(b,'auraTimer','general') or {}
+        local swipeConfig=b.swipeAnimation or {}
         for _,entry in ipairs(root.np.aurasV8[g]) do
             if entry.frame:IsShown() then
                 local left=(tonumber(entry.frame.expiration) or 0)-now
                 local duration=tonumber(entry.frame.duration) or 0
+                if root.unit and duration>0 and (entry.frame.expiration or 0)>0 and left<=0 and entry.npExpired~=entry.frame.expiration then
+                    entry.npExpired=entry.frame.expiration;root.npAuraDirty=true;root.npAuraUrgent=true
+                end
                 local text=(root.npGalleryPreview or cfg.enable~=false) and left>0 and
-                    (cfg.showDecimals and string.format('%.1f',left) or tostring(math.ceil(left))) or ''
+                    NP:FormatAuraTime(left,cfg.showDecimals) or ''
                 if entry.npTimerText~=text then
                     entry.timer:SetText(text)
                     entry.npTimerText=text
                 end
-                if duration>0 and left>0 and (root.npGalleryPreview or swipeConfig.showSwipe~=false) then
+                if duration>0 and left>0 and (root.npGalleryPreview or (swipeConfig.showSwipe~=false and nested(b,'general','showAnimations')~=false)) then
                     local remaining=max(0,min(1,left/duration))
                     local fraction=swipeConfig.invertSwipe and (1-remaining) or remaining
-                    local height=entry.frame:GetHeight()*fraction
-                    if height>0.001 then
-                        if entry.npSwipeHeight~=height then
-                            entry.swipe:SetHeight(height)
-                            entry.npSwipeHeight=height
+                    local horizontal=swipeConfig.style=='horizontal'
+                    local extent=(horizontal and entry.frame:GetWidth() or entry.frame:GetHeight())*fraction
+                    if extent>0.001 then
+                        if entry.npSwipeExtent~=extent or entry.npSwipeHorizontal~=horizontal then
+                            if entry.npSwipeHorizontal~=horizontal then
+                                entry.swipe:ClearAllPoints();entry.swipe:SetPoint('BOTTOMLEFT',entry.frame,'BOTTOMLEFT',0,0)
+                                if horizontal then entry.swipe:SetPoint('TOPLEFT',entry.frame,'TOPLEFT',0,0) else entry.swipe:SetPoint('BOTTOMRIGHT',entry.frame,'BOTTOMRIGHT',0,0) end
+                            end
+                            if horizontal then entry.swipe:SetWidth(extent) else entry.swipe:SetHeight(extent) end
+                            entry.npSwipeExtent=extent;entry.npSwipeHorizontal=horizontal
                         end
                         if not entry.swipe:IsShown() then entry.swipe:Show() end
                     else entry.swipe:Hide() end
@@ -2155,20 +2172,19 @@ local function updateAuraTimes(root,profile)
 end
 local function updateAuras(root,unit,profile,preview)
     local p=root.np
-    local b=profile.buffs or {}
-    local enabled=nested(b,'general','enable')
     for g=1,2 do
+        local b=NP:AuraSettings(profile,g)
         local cfg=b[g==1 and 'auraFrame1' or 'auraFrame2'] or {}
         local gallery=preview and preview.gallery
-        local isOn=gallery or ((cfg.enable~=false) and (enabled~=false or cfg.enable==true))
+        local isOn=gallery or (cfg.enable~=false)
         local rows=p.aurasV8[g]
         local showStacks=stackVisible(b,g)
         local n=0
         p.npAuraCandidates=p.npAuraCandidates or {{},{}}
         local candidates=p.npAuraCandidates[g]
         for i=#candidates,1,-1 do candidates[i]=nil end
-        local smart=profile.smartAuras or {}
-        local compact=(preview and preview.compact or (not preview and compactPlate(unit,profile))) and profile.smartNameplates.importantOnly
+        local smart=b.smart or {}
+        local compact=(preview and preview.compact or (not preview and compactPlate(unit,profile))) and nested(profile,'smartNameplates','importantOnly')
         if isOn and (preview or type(UnitAura)=='function') then
             for index=1,40 do
                 local aura,texture,stacks,debuffType,duration,expiration,caster,id,previewKind
@@ -2176,30 +2192,35 @@ local function updateAuras(root,unit,profile,preview)
                     local sample=preview.auras[g][index]
                     if sample then aura,texture,stacks,debuffType,duration,expiration,id,previewKind=unpack(sample,1,8) end
                 else
-                    local name,_,tex,count,typ,dur,exp,owner,_,_,spell=UnitAura(unit,index,g==1 and 'HARMFUL' or 'HELPFUL')
+                    local name,_,tex,count,typ,dur,exp,owner,_,_,slot10,slot11=UnitAura(unit,index,g==1 and 'HARMFUL' or 'HELPFUL')
+                    local spell=type(slot11)=='number' and slot11 or (type(slot10)=='number' and slot10 or nil)
                     aura,texture,stacks,debuffType,duration,expiration,caster,id=name,tex,count,typ,dur,exp,owner,spell
                 end
+                if NP.Diagnostics and not preview then NP.Diagnostics:Count('UnitAura calls') end
                 if not aura then break end
                 local customRule=texture and getAuraRule(profile,aura,id,g)
                 if texture and (gallery or auraAllowed(profile,g,aura,id,caster,unit,customRule,debuffType,duration,previewKind,preview and preview.player)) then
                     if not auraOwnerMatches(customRule,caster,previewKind) then customRule=nil end
                     local category=(smart.enable or compact) and smartAuraCategory(smart,aura,id,debuffType)
-                    local important=category or (customRule and (customRule.priority>0 or customRule.action=='show'))
+                    local dispelVisible=explicitDispelBuff(profile,g,debuffType,duration,unit,previewKind,preview and preview.player)
+                    local important=category or dispelVisible or (customRule and (customRule.priority>0 or (customRule.action=='show' or customRule.action=='force')))
                     local permanent=not duration or duration<=0
-                    local mine=smart.enable and (previewKind=='mine' or (not preview and caster and UnitIsUnit and (UnitIsUnit(caster,'player') or UnitIsUnit(caster,'pet'))))
-                    if gallery or ((not compact or important) and (not smart.enable or important or not (smart.hidePermanent and permanent)) and
+                    local mine=(previewKind=='mine' or (not preview and caster and UnitIsUnit and (UnitIsUnit(caster,'player') or UnitIsUnit(caster,'pet'))))
+                    if gallery or (customRule and customRule.action=='force') or ((not compact or important) and (not smart.enable or important or not (smart.hidePermanent and permanent)) and
                         (not smart.enable or important or not (smart.hideUnderLoad and (preview and preview.loaded or (not preview and (native.lastActiveCount or 0)>=24)) and not mine))) then
                     candidates[#candidates+1]={name=aura,id=id,texture=texture,stacks=stacks,debuffType=debuffType,category=category,mine=mine,important=not not important,
                         duration=duration,expiration=expiration,
-                        priority=(customRule and customRule.priority or 0)+(smart.enable and category and 100 or 0),
-                        rule=customRule}
+                        priority=(customRule and customRule.priority or 0)+(((smart.enable and category) or dispelVisible) and 100 or 0),
+                        casterKey=caster and (UnitGUID and UnitGUID(caster) or caster) or previewKind,rule=customRule,glowCategory=smartAuraCategory(smart,aura,id,debuffType)}
                     end
                 end
             end
             if nested(b,'general','stackSimilarAuras') then
                 local seen={};local count=0
                 for _,a in ipairs(candidates) do
-                    local key=a.id or a.name;local prev=seen[key]
+                    local key=a.id or a.name
+                    if nested(b,'general','mergeByOwner') then key=tostring(key)..':'..tostring(a.casterKey or 'unknown') end
+                    local prev=seen[key]
                     if prev then
                         prev.stacks=max(1,tonumber(prev.stacks) or 0)+max(1,tonumber(a.stacks) or 0)
                         local ae,pe=tonumber(a.expiration) or 0,tonumber(prev.expiration) or 0
@@ -2216,22 +2237,30 @@ local function updateAuras(root,unit,profile,preview)
                 return ae<be
             end) end
             for _,aura in ipairs(candidates) do
-                if n>=#rows then break end
+                if n>=math.max(1,math.min(40,tonumber(nested(b,'general','maxAuras')) or 20)) then break end
                 n=n+1
                 local entry=rows[n]
+                if not entry then entry=createAuraEntry(p,g,n,b);configureAuraEntry(entry,b) end
                 if entry.npTexture~=aura.texture then
                     entry.icon:SetTexture(aura.texture)
                     entry.npTexture=aura.texture
                 end
                 local rule=aura.rule
                 local iconSize=rule and rule.size
-                if smart.enable and not (iconSize and iconSize>0) and g==1 then iconSize=(tonumber(cfg.width) or 26)*(aura.mine and (smart.ownScale or 1) or (smart.otherScale or .8)) end
+                if smart.enable and not (iconSize and iconSize>0) then iconSize=(tonumber(cfg.width) or 26)*(aura.mine and (smart.ownScale or 1) or (smart.otherScale or .8)) end
                 local layoutSize=(iconSize and iconSize>0) and iconSize or 0
-                if entry.npIconSize~=layoutSize then
+                local cellW,cellH=tonumber(cfg.width) or 26,tonumber(cfg.height) or 16
+                if rule and rule.size and rule.size>0 then cellW,cellH=math.min(64,rule.size),math.min(64,rule.size)
+                elseif layoutSize>0 then cellH=cellH*layoutSize/cellW;cellW=layoutSize end
+                entry.frame:SetSize(cellW,cellH)
+                local zoom=math.max(0,math.min(.45,(1-(tonumber(cfg.iconZoom) or 100)/100)/2))
+                entry.icon:SetTexCoord(zoom,1-zoom,zoom,1-zoom)
+                if entry.npIconSize~=layoutSize or entry.npCellW~=cellW or entry.npCellH~=cellH then
+                    entry.npCellW,entry.npCellH=cellW,cellH
                     entry.icon:ClearAllPoints()
                     if layoutSize>0 then
                         entry.icon:SetPoint('CENTER',entry.frame,'CENTER',0,0)
-                        if rule and rule.size and rule.size>0 then entry.icon:SetSize(layoutSize,layoutSize) else entry.icon:SetSize(min(layoutSize,tonumber(cfg.width) or 26),min(layoutSize*(tonumber(cfg.height) or 16)/(tonumber(cfg.width) or 26),tonumber(cfg.height) or 16)) end
+                        entry.icon:SetSize(cellW,cellH)
                     else
                         entry.icon:SetAllPoints(entry.frame)
                     end
@@ -2243,30 +2272,39 @@ local function updateAuras(root,unit,profile,preview)
                     local borderColor=rule and rule.borderColor
                     if not borderColor and smart.enable and aura.category then borderColor=globalBorders[aura.category] end
                     if not borderColor and borderStyle~='NONE' then
-                        borderColor=nil -- avoid overlapping Blizzard quickslot artwork on every aura
+                        borderColor=globalBorders.default or {0,0,0,1} -- avoid overlapping Blizzard quickslot artwork on every aura
                         if globalBorders.useTypeColors then
-                            if g==2 then borderColor=globalBorders.buff or borderColor
+                            if aura.debuffType=='Enrage' then borderColor=globalBorders.enrage
+                            elseif aura.debuffType=='Magic' or aura.debuffType=='Curse' or aura.debuffType=='Poison' or aura.debuffType=='Disease' then borderColor=globalBorders.dispellable
+                            elseif g==2 then borderColor=globalBorders.buff or borderColor
                             elseif aura.debuffType then borderColor=globalBorders.dispellable or borderColor else borderColor=globalBorders.default end
                         end
                     end
+                    if borderStyle=='NONE' or tonumber(cfg.borderThickness)==0 then borderColor=nil end
                     if borderColor then
                         entry.ruleBorder:Hide()
-                        if not entry.npHasBorder then
-                            entry.frame:SetBackdrop({edgeFile='Interface\\Buttons\\WHITE8X8',edgeSize=1})
-                            entry.npHasBorder=true
+                        local thickness=math.max(.1,math.min(8,tonumber(cfg.borderThickness) or 1))
+                        local edge=borderStyle=='SQUARE' and WHITE or media('border',borderStyle,WHITE)
+                        local borderKey=tostring(thickness)..':'..tostring(edge)
+                        if entry.npHasBorder~=borderKey then
+                            entry.frame:SetBackdrop({edgeFile=edge,edgeSize=thickness})
+                            entry.npHasBorder=borderKey
                         end
                         entry.frame:SetBackdropBorderColor(rgb(borderColor,{0,0,0,1}))
                     else entry.ruleBorder:Hide();if entry.npHasBorder then entry.frame:SetBackdrop(nil);entry.npHasBorder=nil end end
                 end
                 entry.stacks:SetText(showStacks and (tonumber(aura.stacks) or 0)>1 and tostring(aura.stacks) or '')
+                if entry.frame.expiration~=aura.expiration then entry.npExpired=nil end
                 entry.frame.expiration=aura.expiration
                 entry.frame.duration=aura.duration
                 entry.frame:Show()
+                NP.Glow:Aura(entry.frame,b,aura,g,unit,preview~=nil)
             end
         end
-        local maxPerRow=math.max(1,math.min(#rows,tonumber(cfg.rowCount) or 10))
+        local maxPerRow=math.max(1,math.min(40,tonumber(cfg.rowCount) or 10))
         local gap=tonumber(nested(b,'general','iconSpacing')) or 1
         local iw,ih=tonumber(cfg.width) or 26,tonumber(cfg.height) or 16
+        for i=1,n do iw=math.max(iw,rows[i].frame:GetWidth());ih=math.max(ih,rows[i].frame:GetHeight()) end
         local vgap=tonumber(nested(b,'general','rowSpacing')) or 2
         local split=0
         if smart.enable and smart.separateImportant then
@@ -2293,11 +2331,18 @@ local function updateAuras(root,unit,profile,preview)
                 entry.npAuraX,entry.npAuraY=x,y
             end
         end
-        for i=n+1,#rows do rows[i].frame:Hide(); rows[i].swipe:Hide(); if rows[i].ruleBorder then rows[i].ruleBorder:Hide() end end
+        for i=n+1,#rows do NP.Glow:Hide(rows[i].frame); rows[i].frame:Hide(); rows[i].swipe:Hide(); if rows[i].ruleBorder then rows[i].ruleBorder:Hide() end end
         -- Keep auras above the bar while preserving true container height.
         -- Frame2 anchored to Frame1 TOP must start beyond ALL debuff rows.
-        local visibleRows=math.max(1,splitRows+math.ceil((n-split)/maxPerRow))
-        p.auraContainers[g]:SetHeight(visibleRows*ih+(visibleRows-1)*vgap+(split>0 and 4 or 0))
+        local visibleRows=splitRows+math.ceil((n-split)/maxPerRow)
+        p.auraContainers[g]:SetHeight(math.max(.001,visibleRows*ih+(visibleRows-1)*vgap+(split>0 and 4 or 0)))
+        p.auraContainers[g].npCount=n
+        if g==2 and cfg.anchorTarget=='aurasDebuffs' then
+            local anchor=cfg.anchor or 'TOP';local vertical=anchor:find('TOP') and 'BOTTOM' or (anchor:find('BOTTOM') and 'TOP' or 'CENTER')
+            local grow=cfg.growDirection or 'CENTER';if vertical~='CENTER' and grow~='CENTER' then vertical=vertical..(grow=='LEFT' and 'RIGHT' or 'LEFT') end
+            local ref=p.auraContainers[1];if not ref:IsShown() or (ref.npCount or 0)==0 then ref=p.health end
+            p.auraContainers[g]:ClearAllPoints();p.auraContainers[g]:SetPoint(vertical,ref,anchor,cfg.xOffset or 0,cfg.yOffset or 0)
+        end
         showIf(p.auraContainers[g],isOn and not (root.npAuraFilterHide and (root.npAuraFilterHide[g==1 and "auraFrame1" or "auraFrame2"] or root.npAuraFilterHide[g==1 and "aurasDebuffs" or "aurasBuffs"])))
     end
     updateAuraTimes(root,profile)
@@ -2475,21 +2520,10 @@ update=function(root,unit,profile)
     local spellCfg=cc.spellNameText or {}
     local ci=cc.spellIcon or {}
     if p.cast:IsShown() then
-        local name,_,_,texture,st,en,_,_,notInterrupt
-        if type(UnitCastingInfo)=='function' then name,_,_,texture,st,en,_,_,notInterrupt=UnitCastingInfo(unit) end
-        local channel=false
-        if not name and UnitChannelInfo then
-            name,_,_,texture,st,en,_,notInterrupt=UnitChannelInfo(unit)
-            channel=true
-        end
+        local data=root.npCastData or {}
+        local name,texture,st,en=data.name,data.texture,data.st,data.en
         local rules=cs.general or {}
-        local spellID=type(UnitCastingSpellID)=='function' and UnitCastingSpellID(unit)
-        local castRule=getCustomCastRule(rules,unit,name,spellID)
-        local important=not rules.castTableRows and hasToken(rules.importantSpells,name,spellID)
-        if castRule then important=castRule.action=='important' end
-        local immune=manualUninterruptible(rules,name,spellID) or
-                     (rules.autoUninterruptible~=false and notInterrupt==true) or
-                     (castRule and castRule.action=='uninterruptible')
+        local spellID,castRule,important,immune=data.id,data.rule,data.important,data.immune
         local scale=castRule and castRule.scale or (important and tonumber(rules.importantScale) or 1)
         p.cast:SetSize((nested(cs,'size','width') or p.health:GetWidth())*scale,
             (nested(cs,'size','height') or 8)*scale)
@@ -2524,6 +2558,7 @@ update=function(root,unit,profile)
                             (important and (importantCastColor(rules,name,spellID) or rules.importantColor) or rules.color)
             if castRule and castRule.color and not immune then castColor=castRule.color end
             p.cast:SetStatusBarColor(rgb(castColor,{1,.7,0,1}))
+            NP.Glow:Cast(p.cast,rules,castRule,important,immune,data.known)
             p.castText:SetText(fitText((castRule and castRule.rename~='' and castRule.rename) or name,nested(spellCfg,'general','maxLetters')))
             showIf(p.castText,nested(spellCfg,'general','enable')~=false)
             showIf(p.castTime,nested(cc,'spellTimeText','general','enable')~=false)
@@ -2548,11 +2583,7 @@ update=function(root,unit,profile)
         absorbAmount=ok and (tonumber(value) or 0) or 0
     end
     local m=max(1,tonumber(UnitHealthMax(unit)) or 1)
-    local healthTextCfg=nested(profile,'healthBar','healthText','general') or {}
-    if updateNativeAbsorb(p,absorbAmount,m) and healthTextCfg.enable~=false then
-        p.value:SetText(formatAbsorbText(absorbAmount,m,healthTextCfg))
-        if root.npBaselineCache then root.npBaselineCache.healthTextValue=nil;root.npBaselineCache.hpText=nil end
-    end
+    updateNativeAbsorb(p,absorbAmount,m)
     -- The existing NotPlater Filters profile is shared with legacy mode.
     -- Evaluate its criteria against a read-only native unit proxy; never run
     -- legacy ApplyFilterEffects, which expects the old WorldFrame layout.
@@ -2587,12 +2618,12 @@ update=function(root,unit,profile)
     root.npAuraFilterHide=hide
     local hideDebuffs=hide and (hide.aurasDebuffs or hide.auraFrame1)
     local hideBuffs=hide and (hide.aurasBuffs or hide.auraFrame2)
-    local b=profile.buffs or {}
     for g=1,2 do
+        local b=NP:AuraSettings(profile,g)
         local key=g==1 and 'auraFrame1' or 'auraFrame2'
         local cfg=b[key] or {}
         showIf(p.auraContainers[g],cfg.enable~=false and
-            (nested(b,'general','enable')~=false or cfg.enable==true) and not (g==1 and hideDebuffs or g==2 and hideBuffs))
+            not (g==1 and hideDebuffs or g==2 and hideBuffs))
     end
     if hide then
         local regions={healthBar=p.health,healthText=p.value,nameText=p.name,
@@ -2604,7 +2635,7 @@ update=function(root,unit,profile)
                        rangeStatusBar=p.range,rangeText=p.rangeText,targetOverlay=p.targetOverlay,
                        targetHighlight=p.targetGlow,targetTargetText=p.targetTargetText,mouseoverHighlight=p.mouseGlow,
                        auraFrame1=p.auraContainers[1],auraFrame2=p.auraContainers[2]}
-        if hide.castBar then p.castShield:Hide() end
+        if hide.castBar then NP.Glow:Hide(p.cast);p.castShield:Hide();p.castText:Hide();p.castTime:Hide();p.castIcon:Hide() end
         if hide.healthBar then
             p.background:Hide(); p.absorb:Hide()
             if p.npRoundedOverlay then p.npRoundedOverlay:Hide() end
@@ -2751,6 +2782,7 @@ local function protectNativeThreatBorder(host)
 end
 
 function native:Attach(unit,base)
+    if not self.started then return end
     if not NP.db or not NP.db.profile then return end
     if not unit or not base or not base.UnitFrame then return end
     local host=base.UnitFrame
@@ -2797,7 +2829,7 @@ function native:Attach(unit,base)
     if root.guid ~= newGuid then
         clearNativeCast(root)
         for _,rows in ipairs(root.np.aurasV8) do
-            for _,entry in ipairs(rows) do entry.frame:Hide();entry.swipe:Hide() end
+            for _,entry in ipairs(rows) do NP.Glow:Hide(entry.frame);entry.frame:Hide();entry.swipe:Hide() end
         end
     end
     root.guid=newGuid
@@ -2847,9 +2879,11 @@ function native:Detach(unit,base)
         -- Native hit testing is managed by the Ascension driver. Never
         -- change hit rectangle in Detach, especially during combat.
         clearNativeCast(root)
+        for _,rows in ipairs(root.np.aurasV8) do for _,entry in ipairs(rows) do NP.Glow:Hide(entry.frame);entry.frame:Hide();entry.swipe:Hide() end end
         if root.unit and activeByUnit[root.unit] == root then activeByUnit[root.unit] = nil end
         root.unit=nil
         root.guid=nil
+        root.npNativeHost=nil;root.npAuraDirty=nil;root.npAuraUrgent=nil;root.npAuraDeferredAt=nil;root.npHealthDirty=nil;root.npDirty=nil
         -- Preserve visual configuration across SetUnit(nil). The same host is
         -- recycled for a different NPC; only unit-dependent state is cleared.
         -- Profile/epoch changes still force a complete visual rebuild.
@@ -2895,7 +2929,7 @@ function native:RenderPreview(host,profile,scenario)
         for _,key in ipairs({'healthBar','castBar','bossIcon','eliteIcon','raidIcon',
             'classIcon','factionIcon','npcIcons','nameText','levelText'}) do
             local obj=host[key]
-            if obj and obj.SetAlpha then obj:SetAlpha(0) end
+            if obj and obj.SetAlpha then if muted[obj]==nil then muted[obj]=obj.GetAlpha and obj:GetAlpha() or 1 end;obj:SetAlpha(0) end
         end
         if host.defaultNameText then host.defaultNameText:SetAlpha(0) end
         if host.defaultHealthFrame then host.defaultHealthFrame:SetAlpha(0) end
@@ -2998,9 +3032,10 @@ function native:RenderPreview(host,profile,scenario)
     local sampleSpellID=tonumber(sampleSpell)
     local spellIcon
     if GetSpellInfo then local name,_,icon=GetSpellInfo(sampleSpellID or sampleSpell);sampleSpell=name or sampleSpell;spellIcon=icon end
-    local castRule=getCustomCastRule(previewCastRules,nil,sampleSpell,sampleSpellID,host.simulatedTarget~=false)
+    local sampleNPC=host.npSampleNPC or nested(profile,'simulator','general','sampleNPC')
+    local castRule=getCustomCastRule(previewCastRules,nil,sampleSpell,sampleSpellID,host.simulatedTarget~=false,sampleNPC)
     local isImportant=not previewCastRules.castTableRows and hasToken(previewCastRules.importantSpells,sampleSpell,sampleSpellID)
-    if castRule then isImportant=castRule.action=='important' end
+    if castRule then isImportant=castRule.important==true or (castRule.important==nil and castRule.action=='important') end
     local castScale=castRule and castRule.scale or
         (isImportant and tonumber(previewCastRules.importantScale) or 1)
     p.cast:SetSize((nested(profile,'castBar','statusBar','size','width') or p.health:GetWidth())*castScale,
@@ -3020,6 +3055,9 @@ function native:RenderPreview(host,profile,scenario)
         scenario~='npcServices' and scenario~='normal' and scenario~='elite' and scenario~='rare' and scenario~='neutral' and scenario~='hostile'
     previewCastEnabled=previewCastEnabled and not (castRule and castRule.action=='hide')
     showIf(p.cast,previewCastEnabled)
+    if previewCastEnabled and NP.simulatorFrame and host==NP.simulatorFrame.defaultFrame then
+        NP:ApplySimulatorCastGlow(p.cast,profile,castRule,isImportant,(scenario=='uninterruptible' and previewCastRules.autoUninterruptible~=false) or manualUninterruptible(previewCastRules,sampleSpell,sampleSpellID) or (castRule and (castRule.uninterruptible==true or castRule.action=='uninterruptible')),scenario~='uninterruptible')
+    elseif previewCastEnabled then NP.Glow:Cast(p.cast,previewCastRules,castRule,isImportant,(scenario=='uninterruptible' and previewCastRules.autoUninterruptible~=false) or manualUninterruptible(previewCastRules,sampleSpell,sampleSpellID) or (castRule and (castRule.uninterruptible==true or castRule.action=='uninterruptible')),scenario~='uninterruptible') else NP.Glow:Hide(p.cast) end
     showBorder(p.castBorder,previewCastEnabled and nested(profile,'castBar','statusBar','border','enable')==true)
     p.castText:SetText(previewCastEnabled and fitText((castRule and castRule.rename~='' and castRule.rename) or sampleSpell,nested(profile,'castBar','spellNameText','general','maxLetters')) or '')
     p.castTime:SetText(previewCastEnabled and castTimeText(root.npCastTimeMode,4-castProgress,4) or '')
@@ -3031,7 +3069,7 @@ function native:RenderPreview(host,profile,scenario)
     p.castIcon:SetSize((nested(previewIcon,'size','width') or 14)*castScale,(nested(previewIcon,'size','height') or 14)*castScale)
     showIf(p.castIconBg,p.castIcon:IsShown() and nested(previewIcon,'background','enable'))
     showBorder(p.castIconBorder,p.castIcon:IsShown() and nested(previewIcon,'border','enable'))
-    showIf(p.castShield,previewCastEnabled and ((scenario=='uninterruptible' and previewCastRules.autoUninterruptible~=false) or manualUninterruptible(previewCastRules,sampleSpell,sampleSpellID) or (castRule and castRule.action=='uninterruptible')))
+    showIf(p.castShield,previewCastEnabled and ((scenario=='uninterruptible' and previewCastRules.autoUninterruptible~=false) or manualUninterruptible(previewCastRules,sampleSpell,sampleSpellID) or (castRule and (castRule.uninterruptible==true or castRule.action=='uninterruptible'))))
     if (scenario=='uninterruptible' and previewCastRules.autoUninterruptible~=false) or manualUninterruptible(previewCastRules,sampleSpell,sampleSpellID) then p.cast:SetStatusBarColor(rgb(previewCastRules.uninterruptibleColor,{.5,.5,.5,1})) end
     -- Use the real config's target-indicator layout, textures and colors.
     local targetConfig=profile.target or {}
@@ -3105,9 +3143,7 @@ function native:RenderPreview(host,profile,scenario)
         and (scenario=='shield' or (scenario=='boss' and not host.npTemplateName))
     -- Simulator uses the identical geometry and health text path as real plates.
     if absorbEnabled and p.health:IsShown() then
-        if updateNativeAbsorb(p,simMax*0.20,simMax) and nested(profile,'healthBar','healthText','general','enable')~=false then
-            p.value:SetText(formatAbsorbText(simMax*0.20,simMax,nested(profile,'healthBar','healthText','general') or {}))
-        end
+        updateNativeAbsorb(p,simMax*0.20,simMax)
     else p.absorb:Hide() end
     renderRange(p,profile.range or {},25)
     local detail=profile.smartNameplates or {}
@@ -3139,9 +3175,14 @@ function native:RenderPreview(host,profile,scenario)
             local id=sampleIDs[g][i]
             local name,_,icon
             if GetSpellInfo then name,_,icon=GetSpellInfo(id) end
-            local duration=(scenario=='auraHeavy' and i==8) and 0 or (i==1 and 8 or (i==2 and 15 or 22))
+            local duration=(scenario=='auraHeavy' and i==8) and 0 or (i==1 and 8 or (i==2 and 15 or ((scenario=='auraHeavy' and i==3) and 90 or 22)))
             local expiration=duration>0 and now+duration-((now-host.npPreviewCastEpoch)%duration) or 0
-            samples[g][i]={name or ('Sample aura '..id),icon or (host.npTemplateName and ('Interface\\Icons\\'..galleryIcons[g][i])) or (g==1 and 'Interface\\Icons\\Spell_Shadow_CurseOfTounges' or 'Interface\\Icons\\Spell_Holy_PowerWordShield'),i==1 and 3 or 1,i==1 and 'Magic' or nil,duration,expiration,id,i%2==1 and 'mine' or 'other-player'}
+            local sourceKind=(g==2 and not isPlayerScenario) and 'npc' or (i%2==1 and 'mine' or 'other-player')
+            if scenario=='auraHeavy' and not host.npTemplateName then
+                if i==3 then sourceKind='party' elseif i==4 then sourceKind='unknown'
+                elseif i==5 then sourceKind='npc' elseif i==6 then sourceKind='other-player' elseif i==7 then sourceKind='mine' end
+            end
+            samples[g][i]={name or ('Sample aura '..id),icon or (host.npTemplateName and ('Interface\\Icons\\'..galleryIcons[g][i])) or (g==1 and 'Interface\\Icons\\Spell_Shadow_CurseOfTounges' or 'Interface\\Icons\\Spell_Holy_PowerWordShield'),i==1 and 3 or 1,i==1 and 'Magic' or nil,duration,expiration,id,sourceKind}
         end
     end
     root.npAuraFilterHide=nil
@@ -3169,7 +3210,7 @@ function native:RenderPreview(host,profile,scenario)
                         for _,key in ipairs({'threatBar','threatPercent','threatNumber','threatDifference'}) do if p[key] then p[key]:Hide() end end
                         renderExecute(root,profile,simValue,simMax,true)
                     end
-                    if hide.castBar then p.castShield:Hide() end
+                    if hide.castBar then NP.Glow:Hide(p.cast);p.castShield:Hide();p.castText:Hide();p.castTime:Hide();p.castIcon:Hide() end
                     if hide.npcIcons then for _,icon in ipairs(p.npcIcons) do icon:Hide() end end
                     if hide.targetIndicator then for _,icon in ipairs(p.indicators) do icon:Hide() end end
                     if hide.targetBorder then for _,edge in ipairs(p.targetBorder) do edge:Hide() end end
@@ -3189,7 +3230,8 @@ function native:RenderPreview(host,profile,scenario)
             container:SetAlpha(1)
             container:ClearAllPoints()
             container:SetPoint('BOTTOM',g==1 and p.health or p.auraContainers[1],'TOP',0,5)
-            local width,height=group[1].frame:GetWidth(),group[1].frame:GetHeight()
+            local width,height=26,16
+            if group[1] then width,height=group[1].frame:GetWidth(),group[1].frame:GetHeight() end
             container:SetHeight(height)
             for i,entry in ipairs(group) do
                 if entry.frame:IsShown() then
@@ -3400,6 +3442,8 @@ function native:ExplainTarget()
 end
 
 function native:MarkAllDirty(reconfigure)
+    auraRoster.at=-math.huge
+    auraRowIndexes=setmetatable({}, {__mode="k"})
     if reconfigure then self.configureEpoch=(self.configureEpoch or 0)+1 end
     for _, root in pairs(active) do
         if root and root.unit then
@@ -3432,7 +3476,8 @@ function native:Enable()
     -- No post-hooks on Ascension's native options driver: the owner must
     -- remain responsible for secure frame attributes and setup tables.
     self:ApplyQuestIconSettings(false)
-    if EventRegistry and EventRegistry.RegisterCallback then
+    if not self.npCallbacksRegistered and EventRegistry and EventRegistry.RegisterCallback then
+        self.npCallbacksRegistered=true
         EventRegistry:RegisterCallback('NamePlateManager.UnitAdded', function(_,unit,base)
             native:Attach(unit,base)
         end, self)
@@ -3475,7 +3520,7 @@ function native:Enable()
     events:RegisterEvent('PLAYER_REGEN_ENABLED')
     -- Older/custom clients may not define every role-change event.
     for _,event in ipairs({'PLAYER_TALENT_UPDATE','ACTIVE_TALENT_GROUP_CHANGED',
-        'PLAYER_ROLES_ASSIGNED','GROUP_ROSTER_UPDATE','PLAYER_SPECIALIZATION_CHANGED','CHARACTER_POINTS_CHANGED'}) do
+        'PLAYER_ROLES_ASSIGNED','GROUP_ROSTER_UPDATE','PLAYER_SPECIALIZATION_CHANGED','CHARACTER_POINTS_CHANGED','UNIT_SPELLCAST_DELAYED','UNIT_SPELLCAST_CHANNEL_UPDATE','UNIT_SPELLCAST_INTERRUPTIBLE','UNIT_SPELLCAST_NOT_INTERRUPTIBLE','SPELLS_CHANGED'}) do
         pcall(events.RegisterEvent,events,event)
     end
     events:SetScript('OnEvent', function(_, event, unit)
@@ -3486,6 +3531,7 @@ function native:Enable()
             or event=='PARTY_MEMBERS_CHANGED' or event=='RAID_ROSTER_UPDATE'
             or event=='PLAYER_ENTERING_WORLD' then
             invalidateRoles(event,true)
+            auraRoster.at=-math.huge;NP.AuraDispel:Invalidate()
             executeSpecAt=nil
         elseif event=='UNIT_AURA' and type(unit)=='string' and
             (unit=='player' or unit:match('^party%d') or unit:match('^raid%d')) then
@@ -3496,6 +3542,7 @@ function native:Enable()
             -- not destroy it on every buff/debuff tick.
             if NP.Diagnostics then NP.Diagnostics:Count('Role group aura events ignored') end
         end
+        if event=='SPELLS_CHANGED' then NP.AuraDispel:Invalidate();native:MarkAllDirty(true) end
         if event == 'UNIT_AURA' then
             native:MarkUnitDirty(unit, true)
         elseif event=='UNIT_HEALTH' or event=='UNIT_MAXHEALTH' then
@@ -3519,6 +3566,7 @@ function native:Enable()
         fallbackElapsed=fallbackElapsed+dt
         if NP.Diagnostics then NP.Diagnostics:ObserveFrame(dt) end
         if flushElapsed < 0.05 then return end
+        local tickDelta=flushElapsed
         flushElapsed=0
         if not NP.db or not NP.db.profile then return end
         local profile=NP.db.profile
@@ -3579,6 +3627,9 @@ function native:Enable()
         local diagnostics=NP.Diagnostics
         local measuring=perf.diagnostics==true and diagnostics and type(debugprofilestop)=='function'
         local started=measuring and diagnostics:Start()
+        self.npTimerElapsed=(self.npTimerElapsed or 0)+tickDelta
+        local tickTimers=self.npTimerElapsed>=.1
+        if tickTimers then self.npTimerElapsed=0 end
         local refreshed,aurasRefreshed=0,0
         local slowestPart,slowestMs='none',0
         -- Only fallback aura scans may be postponed. Event-triggered auras,
@@ -3587,7 +3638,9 @@ function native:Enable()
         local deferredAuraCount=0
         local auraStart=type(debugprofilestop)=='function' and debugprofilestop()
         for base,root in pairs(active) do
+            if root and root.unit and UnitGUID(root.unit)~=root.guid then native:Detach(root.unit,base) end
             if root and root.unit then
+                if tickTimers then updateAuraTimes(root,profile) end
                 if root.npHealthDirty and not root.npDirty then
                     if canRefreshHealthOnly(root,profile) and cleanUnit(root.unit) and UnitGUID(root.unit)==root.guid then
                         refreshHealth(root,root.unit,profile,root.guid)
@@ -3610,12 +3663,8 @@ function native:Enable()
                         if elapsed>slowestMs then slowestMs=elapsed;slowestPart='mute base' end
                     end
                     singleStart=measuring and diagnostics:Start()
-                    if measuring then
-                        local ok,err=pcall(update,root,root.unit,profile)
-                        if not ok then diagnostics:Error('Native update',err);diagnostics:Incident('native update error') end
-                    else
-                        update(root,root.unit,profile)
-                    end
+                    local ok,err=pcall(update,root,root.unit,profile)
+                    if not ok and diagnostics then diagnostics:Error('Native update',err);diagnostics:Incident('native update error') end
                     if measuring then
                         local elapsed=debugprofilestop()-singleStart
                         diagnostics:Measure('Native/update plate',elapsed)
@@ -3633,12 +3682,8 @@ function native:Enable()
                     root.npAuraUrgent=nil
                     root.npAuraDeferredAt=nil
                     local singleStart=measuring and diagnostics:Start()
-                    if measuring then
-                        local ok,err=pcall(updateAuras,root,root.unit,profile)
-                        if not ok then diagnostics:Error('Native auras',err);diagnostics:Incident('native aura error') end
-                    else
-                        updateAuras(root,root.unit,profile)
-                    end
+                    local ok,err=pcall(updateAuras,root,root.unit,profile)
+                    if not ok and diagnostics then diagnostics:Error('Native auras',err);diagnostics:Incident('native aura error') end
                     if measuring then
                         local elapsed=debugprofilestop()-singleStart
                         diagnostics:Measure('Native/auras plate',elapsed)
@@ -3649,6 +3694,8 @@ function native:Enable()
             end
         end
         if measuring then
+            local glowing,animated=NP.Glow:Counts()
+            diagnostics:Count('Visible glow samples',glowing);diagnostics:Count('Animated glow samples',animated)
             diagnostics:Stop('Native update pass',started,('plates=%d auras=%d slowest=%s %.2fms'):format(refreshed,aurasRefreshed,slowestPart,slowestMs))
             diagnostics:Count('Nameplate refreshes',refreshed)
             diagnostics:Count('Aura refreshes',aurasRefreshed)
@@ -3686,8 +3733,10 @@ function native:Enable()
     end)
     self:Refresh()
     self:MarkAllDirty()
-    if type(hooksecurefunc)=='function' then
+    if not self.npReloadHook and type(hooksecurefunc)=='function' then
+        self.npReloadHook=true
         hooksecurefunc(NP,'Reload',function()
+            if not native.started then return end
             native.configureEpoch=(native.configureEpoch or 0)+1
             invalidateRoles('reload',true)
             native:MarkAllDirty()
@@ -3697,4 +3746,19 @@ function native:Enable()
         end)
     end
     if NP.simulatorFrame then self:RefreshSimulatorPreview() end
+end
+
+function native:Disable()
+    if not self.started then return end
+    self.started=false
+    if self.npCallbacksRegistered and EventRegistry and type(EventRegistry.UnregisterCallback)=='function' then
+        local ok=true
+        for _,event in ipairs({'NamePlateManager.UnitAdded','NamePlateManager.UnitRemoved','NamePlateDriver.UnitFrameCreated'}) do if not pcall(EventRegistry.UnregisterCallback,EventRegistry,event,self) then ok=false end end
+        if ok then self.npCallbacksRegistered=false end
+    end
+    if NP.HideSimulatorFrame then NP:HideSimulatorFrame() end
+    if self.eventFrame then self.eventFrame:UnregisterAllEvents();self.eventFrame:SetScript('OnEvent',nil);self.eventFrame=nil end
+    if self.ticker then self.ticker:SetScript('OnUpdate',nil);self.ticker:Hide();self.ticker=nil end
+    for base,root in pairs(active) do self:Detach(root.unit,base) end
+    for obj,alpha in pairs(muted) do if obj.GetAlpha and obj:GetAlpha()==0 then obj:SetAlpha(alpha) end;muted[obj]=nil end
 end

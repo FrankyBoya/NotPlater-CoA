@@ -23,7 +23,6 @@ local C={
  {heading='AURAS & RULES'},
  {key='buffs',name='Buffs',icon='Interface\\Icons\\Spell_Holy_WordFortitude'},
  {key='debuffs',name='Debuffs',icon='Interface\\Icons\\Spell_Shadow_AbominationExplosion'},
- {key='smartAuras',name='Smart Auras',icon='Interface\\Icons\\Spell_Holy_DispelMagic'},
  {key='filters',name='Filters',icon='Interface\\Icons\\INV_Misc_Book_11'},
  {key='smartNameplates',name='Smart Nameplates',icon='Interface\\Icons\\INV_Misc_EngGizmos_19'},
  {heading='TOOLS & PROFILES'},
@@ -33,6 +32,7 @@ local C={
  {key='diagnostics',name='Diagnostics',icon='Interface\\Icons\\INV_Gizmo_02'},
  {key='inspector',name='Rule Inspector',icon='Interface\\Icons\\INV_Misc_Spyglass_02'},
  {key='ruleExchange',name='Rule Exchange',icon='Interface\\Icons\\INV_Letter_15'},
+ {key='updates',name='Updates',icon='Interface\\Icons\\INV_Misc_Note_01'},
 }
 -- Rule tables read and write the live profile; there are no mock rules.
 local function rows(mode)
@@ -120,7 +120,7 @@ local function drawCastRules(stage)
    end
    T:Button(panel,which==1 and 'Add Cast' or 'Add Cast',13,yy,154,31,function()if tableView then tableView.Add()end end,true)
    T:Button(panel,'Delete',179,yy,115,31,function()if tableView then tableView.Delete()end end)
-   txt(panel,which==1 and 'Edit important casts directly in the table.' or 'Enabled spells use the common uninterruptible color.',13,T.muted,310,yy-3,750,31)
+   txt(panel,which==1 and 'Glow: style; Glow Color: picker (right click resets); FX: overrides.' or 'Enabled spells use the common uninterruptible color.',13,T.muted,310,yy-3,750,31)
    tableView=U.Table(panel,mode,10,yy-43,1111,panel:GetHeight()+yy-57,which==1 and 18 or 16,
     function()return rows(mode)end,function(result)setRows(mode,result)end)
   end
@@ -167,12 +167,7 @@ local function drawAuraTracking(stage,category)
   data[#data+1]={enabled=true,id=aura.id and tostring(aura.id) or '',name=aura.name,action='show',priority=0,owner='any',size=0,color='FF4040'}
   setRows(mode,data);if tableView then tableView.Refresh() end
  end)
- T:Button(panel,'Copy layout from other',770,-72,320,32,function()
-  local key=category=='buffs' and 'auraFrame2' or 'auraFrame1';local other=category=='buffs' and 'auraFrame1' or 'auraFrame2'
-  local cfg=NP.db.profile.buffs;local result={};for k,v in pairs(cfg[key]) do result[k]=v end
-  for _,k in ipairs({'width','height','rowCount','growDirection','showStacks'}) do result[k]=cfg[other][k] end
-  if U.ReplaceProfileSection then U.ReplaceProfileSection({'buffs',key},result) end
- end)
+ U.AuraCopyButton(panel,category=='buffs' and 1 or 2,category=='buffs' and 2 or 1,770,-72,320,32)
  tableView=U.Table(panel,mode,11,-119,1108,panel:GetHeight()-138,19,
   function()return rows(mode)end,function(result)setRows(mode,result)end)
  return true
@@ -309,6 +304,27 @@ selectPage=function(key)
  local page=T:Frame(body,0,0,1140,887)
  pages[key]=page
  if NP.Diagnostics then NP.Diagnostics:Count('UI categories created') end
+ if key=='updates' then
+  local V=NP.VersionCheck;local s=V:Settings();local function L(en,ru)return V:L(en,ru)end
+  local panel=U.Section(page,L('Updates / version exchange','Обновления / обмен версиями'),4,-7,1129,866)
+  local status=txt(panel,'',16,T.gold,18,-50,1080,58)
+  local function refresh() status:SetText(L('Installed: ','Установлена: ')..V:Installed()..'   |   '..L('Latest known: ','Последняя известная: ')..V:Latest()..'\n'..(V:HasUpdate() and L('Newer version reported by peers','Игроки сообщили о новой версии') or L('No newer version reported','Нет сообщений о новой версии'))) end
+  txt(panel,L('Versions are exchanged in game, not checked directly against GitHub.','Версии передаются в игре, без прямой проверки GitHub.'),14,T.muted,18,-120,1080,32)
+  local items={{'enabled',L('Enable version exchange and notifications','Включить обмен версиями и уведомления')},{'GUILD',L('Guild','Гильдия')},{'PARTY',L('Party','Группа')},{'RAID',L('Raid','Рейд')}}
+  for i,item in ipairs(items) do local k=item[1];local y=-170-(i-1)*39
+   T:Checkbox(panel,20,y,s[k],function(v)s[k]=v;if v then V:ScheduleScan() end end)
+   txt(panel,item[2],15,T.white,55,y,980,27)
+  end
+  local opts={session=L('Once per session','Раз за сеанс'),daily=L('Once per 24 hours','Раз в 24 часа'),version=L('Once per version','Раз на версию')};local choose
+  txt(panel,L('Notification frequency','Частота уведомлений'),15,T.white,20,-335,350,30)
+  choose=T:Button(panel,opts[s.frequency],390,-335,300,32,function()U.OpenDropdown(panel,choose,opts,s.frequency,function(v)s.frequency=v;choose.label:SetText(opts[v]);V:Notify() end)end)
+  T:Button(panel,L('Check now','Проверить сейчас'),20,-395,235,35,function()V:Scan(true);refresh()end,true)
+  T:Button(panel,'GitHub Releases',270,-395,235,35,function()V:ShowURL()end)
+  T:Button(panel,L('Forget known version','Забыть известную версию'),520,-395,300,35,function()s.latest=nil;s.lastNotified=nil;s.lastNoticeTime=nil;V.notified=nil;refresh()end)
+  txt(panel,L('A peer report is not proof of an official release. Only download from the fixed GitHub address.','Сообщение игрока не подтверждает официальный релиз. Скачивайте только с указанного GitHub.'),14,T.muted,20,-452,1080,48)
+  local url=T:Input(panel,V.url,20,-515,1080,30);url:SetScript('OnEditFocusGained',function(self)self:HighlightText()end);url:SetScript('OnEditFocusLost',function(self)self:SetText(V.url)end)
+  page:SetScript('OnShow',refresh);V.onChange=function()if page:IsVisible() then refresh() end end;refresh();return
+ end
  if key=='diagnostics' or key=='inspector' then
   local D=NP.Diagnostics
   local section=U.Section(page,key=='diagnostics' and 'Diagnostics / Performance' or 'Live Rule Inspector',4,-7,1129,866)
@@ -567,7 +583,7 @@ local function build()
  body=T:Frame(root,242,-71,1140,884)
  line(root,18,-975,1365)
  txt(root,'NotPlater',20,T.gold,25,-980,140,34)
- txt(root,'v1.0.0-CoA',15,T.muted,169,-980,150,32)
+ txt(root,'v'..NP.revision,15,T.muted,169,-980,150,32)
  txt(root,'Original: RichSteini  |  CoA Edition: Frankyboya (Frankysun)',14,T.muted,330,-980,680,32)
  -- Copyable URL: WoW 3.3.5 cannot reliably open an external browser.
  txt(root,'GitHub:',13,T.muted,25,-1008,90,20)

@@ -859,6 +859,9 @@ ChatFrame_AddMessageEventFilter("CHAT_MSG_BATTLEGROUND_LEADER", chatFilterFunc)
 
 local origSetItemRef = SetItemRef
 SetItemRef = function(link, text, button, chatFrame)
+  if link == "NotPlaterUpdate:release" and NotPlater.VersionCheck then
+    NotPlater.VersionCheck:ShowURL(); return
+  end
   local linkType, characterName, profileName = link:match("^(%w+):([^:]+):(.+)$")
   if linkType == "NotPlater" and characterName and profileName then
     if IsShiftKeyDown() then
@@ -1030,7 +1033,7 @@ function ProfileSharing:GetLastImportSummary()
 end
 
 local shareRuleModes={cast=true,interrupt=true,priority=true,highlight=true,boss=true,auraBuff=true,auraDebuff=true}
-local shareRuleFields={enabled='boolean',id='string',name='string',rename='string',npc='string',color='string',action='string',condition='string',effects='string',owner='string',scale='number',size='number',priority='number'}
+local shareRuleFields={enabled='boolean',id='string',name='string',rename='string',npc='string',color='string',action='string',condition='string',effects='string',owner='string',scale='number',size='number',priority='number',glowMode='string',glowColor='string',glowThickness='number',glowSpread='number',glowAlpha='number',glowSpeed='number',important='boolean',uninterruptible='boolean'}
 function ProfileSharing:ExportRuleList(mode)
     if not shareRuleModes[mode] or not NotPlater.RuleTableAPI then return nil end
     return TableToString({kind='ruleList',mode=mode,rows=NotPlater.RuleTableAPI.Read(mode)},true)
@@ -1048,6 +1051,10 @@ function ProfileSharing:ImportRuleList(mode,encoded)
             if expected and type(v)==expected then
                 if expected=='string' and (#v>512 or v:find('[|\r\n]')) then return false,'Invalid rule text.' end
                 if expected=='number' and math.abs(v)>100000 then return false,'Invalid rule number.' end
+                local limits={glowThickness={1,8},glowSpread={1,12},glowAlpha={0,1},glowSpeed={.1,5}};local range=limits[k]
+                if range and (v<range[1] or v>range[2]) then return false,'Invalid glow range.' end
+                if k=='glowMode' and not ({inherit=true,off=true,static=true,soft=true,pulse=true,pixel=true})[v] then return false,'Invalid glow mode.' end
+                if k=='glowColor' and v~='' and not v:match('^#?%x%x%x%x%x%x$') then return false,'Invalid glow color.' end
                 clean[k]=v
             elseif expected and (k=='id' and type(v)=='number') then clean[k]=tostring(v)
             elseif expected then return false,'Invalid rule field.' end
@@ -1103,7 +1110,7 @@ end
 function ProfileSharing:GetTemplatePreviewProfile(value)
     local ok, message, data=self:ValidateImportString(value)
     if not ok then return nil,message end
-    return MergeWithDefaults(NotPlater.defaults.profile,data)
+    local merged=MergeWithDefaults(NotPlater.defaults.profile,data);NotPlater:NormalizeAuraProfile(merged);return merged
 end
 
 function ProfileSharing:PreviewImportFromOptions()
@@ -1120,6 +1127,7 @@ function ProfileSharing:ImportProfileFromString(value, profileName, switchToImpo
     end
     local defaults = NotPlater.defaults.profile
     data = MergeWithDefaults(defaults, data)
+    NotPlater:NormalizeAuraProfile(data)
     local source = value and value:match("^!NP:") and "notplater" or "plater"
 	local name = tostring(profileName or "Imported")
     name = name:gsub("[%c|]", " "):gsub("^%s+", ""):gsub("%s+$", "")

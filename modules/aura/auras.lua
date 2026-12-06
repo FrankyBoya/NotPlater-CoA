@@ -6,5 +6,7 @@ NotPlater.Auras = {
     ApplyProfile=function(self)
         local native=NotPlater.CoANativeSkin
         if native and native.MarkAllDirty then native:MarkAllDirty(true) end
+        if native and native.RefreshSimulatorPreview and NotPlater.simulatorFrame
+            and NotPlater.simulatorFrame:IsShown() then native:RefreshSimulatorPreview() end
     end,
 }

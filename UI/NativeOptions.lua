@@ -3,6 +3,7 @@
 if not NotPlater or not NotPlater.UIComponents then return end
 local NP,T,U=NotPlater,NotPlater.UITheme,NotPlater.UIComponents
 local min,max,floor=math.min,math.max,math.floor
+local function L(key)return NotPlaterLocals and NotPlaterLocals[key] or key end
 local safe=pcall
 local session={}
 local function copySettings(value)
@@ -16,6 +17,27 @@ function U.ReplaceProfileSection(path,value)
  for i=1,#path-1 do parent=parent[path[i]];if type(parent)~='table' then return end end
  local key=path[#path];undoSection={profile=profile,path=copySettings(path),value=copySettings(parent[key])}
  parent[key]=copySettings(value);NP:Reload();if NP.InvalidateNativeSettingsCache then NP:InvalidateNativeSettingsCache() end
+end
+function U.CopyAuraGroup(source,destination)
+ local profile=NP.db and NP.db.profile;if not profile then return end
+ local key=destination==1 and 'debuffs' or 'buffs'
+ U.ReplaceProfileSection({'auras',key},NP:CopyAuraGroupSettings(profile,source,destination))
+end
+function U.AuraCopyButton(parent,source,destination,x,y,w,h)
+ local label=L(destination==1 and 'Copy from Buffs' or 'Copy from Debuffs')
+ local armed=false;local button
+ button=T:Button(parent,label,x,y,w,h,function()
+  if not armed then armed=true;button.label:SetText(L('Confirm copy'));return end
+  armed=false;button.label:SetText(label)
+  if GameTooltip then GameTooltip:Hide() end
+  U.CopyAuraGroup(source,destination)
+ end)
+ button:HookScript('OnEnter',function(self)
+  if GameTooltip then GameTooltip:SetOwner(self,'ANCHOR_BOTTOM');GameTooltip:SetText(label);GameTooltip:AddLine(L('Copy aura group help'),1,1,1,true);GameTooltip:Show() end
+ end)
+ button:HookScript('OnLeave',function()if GameTooltip then GameTooltip:Hide() end end)
+ button:HookScript('OnHide',function()armed=false;button.label:SetText(label)end)
+ return button
 end
 function U.UndoSection()
  if not undoSection or undoSection.profile~=NP.db.profile then NP:Print('No section change to undo in this profile.');return end
@@ -46,13 +68,14 @@ local function label(option,fallback,info)
  s=s:gsub('[\r\n]+',' ')
  return s
 end
-local function sorted(args,path)
+local function sorted(args,path,handler)
  local entries={}
  if type(args)~='table' then return entries end
  for k,v in pairs(args) do
   if type(v)=='table' and type(v.type)=='string' then
    local nextPath={};for i=1,#path do nextPath[i]=path[i] end;nextPath[#nextPath+1]=k
    local info=infoFor(nextPath,v)
+   info.handler=v.handler or handler
    local pathstr=table.concat(nextPath,'.')
    local suppress=(pathstr:find('^healthBar%.statusBar%.general%.npcColorEditor')~=nil)
      or (pathstr=='healthBar.statusBar.general.priorityNPCColors')
@@ -287,8 +310,9 @@ local function makeRenderer(canvas,extent,rootParents,refresh,openGroup,startY)
    if title~='' then heading(title) else allocate(7) end;return
   end
   if kind=='description' then
-   local yy=allocate(37)
-   t(canvas,title,13,T.muted,20,yy,980,32)
+   local yy=allocate(52)
+   local desc=t(canvas,title,13,T.muted,20,yy,980,46)
+   desc:SetJustifyV('TOP')
    return
   end
   if kind=='group' then return end
@@ -412,7 +436,9 @@ local function makeRenderer(canvas,extent,rootParents,refresh,openGroup,startY)
  end
  local function drawGroup(group,path,parents,depth)
   if depth>8 then return end
-  local list=sorted(group.args,path)
+  local handler=group.handler
+  if not handler then for i=#parents,1,-1 do if parents[i].handler then handler=parents[i].handler;break end end end
+  local list=sorted(group.args,path,handler)
   for _,entry in ipairs(list) do
    if y>18000 then break end
    local opt=entry.opt
@@ -455,7 +481,7 @@ function U.RenderConfig(page,key,preferred,custom)
   t(p,'Configuration not available for this category.',16,T.muted,20,-55,1000,30)
   return
  end
- local all=sorted(rootOption.args,{sourceKey})
+ local all=sorted(rootOption.args,{sourceKey},rootOption.handler)
  local tabs={}
  for _,entry in ipairs(all) do
   if entry.opt.type=='group' and not entry.opt.inline and not ((key=='buffs' or key=='debuffs') and entry.key=='rules') then
@@ -540,13 +566,22 @@ function U.RenderConfig(page,key,preferred,custom)
     end)
    end
    local xx=nested and 161 or 16
-   t(hdr,label(node,currentPath[#currentPath],infoFor(currentPath,node)),19,T.gold,xx,-7,650,31)
+   t(hdr,label(node,currentPath[#currentPath],infoFor(currentPath,node)),19,T.gold,xx,-7,(sourceKey=='buffs' or sourceKey=='debuffs') and (620-xx) or 650,31)
    local defaults=NP.defaults and NP.defaults.profile
    local actual=NP.db and NP.db.profile
    local resetPath=copySettings(currentPath)
    local featureReset=(sourceKey=='dynamicExecute' or sourceKey=='smartAuras') and currentPath[2]=='general'
    if featureReset then resetPath={sourceKey} end
-   if sourceKey~='profile' and sourceKey~='filters' and sourceKey~='debuffs' and sourceKey~='buffs' then
+   if sourceKey=='buffs' or sourceKey=='debuffs' then
+    local which=sourceKey=='debuffs' and 1 or 2
+    local base=copySettings(NP.defaults.profile);local fresh=NP:AuraSettings(base,which)
+    U.AuraCopyButton(hdr,which==1 and 2 or 1,which,635,-8,230,28)
+    local armed=false;local reset
+    reset=T:Button(hdr,'Reset aura group',875,-8,230,28,function()
+     if not armed then armed=true;reset.label:SetText('Confirm reset');return end
+     U.ReplaceProfileSection({'auras',sourceKey},fresh);renderPath(currentPath,true)
+    end)
+   elseif sourceKey~='profile' and sourceKey~='filters' then
     for _,k in ipairs(resetPath) do defaults=type(defaults)=='table' and defaults[k];actual=type(actual)=='table' and actual[k] end
     if type(defaults)=='table' and type(actual)=='table' then
      local armed=false;local reset
@@ -686,23 +721,23 @@ function U.RenderSearch(page,navigate)
    for word in query:gmatch('%S+') do if not value:find(word,1,true) then return false end end
    return true
   end
-  local function scan(args,path,level,crumb)
+  local function scan(args,path,level,crumb,handler)
    if level>6 or #found>100 then return end
-   for _,entry in ipairs(sorted(args,path)) do
+   for _,entry in ipairs(sorted(args,path,handler)) do
     local name=label(entry.opt,entry.key,entry.info)
     local breadcrumb=crumb..' > '..name
     local searchable=(breadcrumb..' '..tostring(entry.key)):lower()
     if matchesSearch(searchable) then
      found[#found+1]={name=name,breadcrumb=breadcrumb,path=entry.path,category=path[1],type=entry.opt.type}
     end
-    if entry.opt.type=='group' then scan(entry.opt.args,entry.path,level+1,breadcrumb) end
+    if entry.opt.type=='group' then scan(entry.opt.args,entry.path,level+1,breadcrumb,entry.info.handler) end
    end
   end
   for _,entry in ipairs(sorted(tree and tree.args,{ })) do
    if entry.opt.type=='group' and entry.key~='search' then
     local categoryName=label(entry.opt,entry.key,entry.info)
     if matchesSearch((categoryName..' '..entry.key):lower()) then found[#found+1]={name=categoryName,breadcrumb=categoryName,path={entry.key},category=entry.key} end
-    scan(entry.opt.args,{entry.key},1,categoryName)
+    scan(entry.opt.args,{entry.key},1,categoryName,entry.info.handler)
    end
   end
   for _,special in ipairs({{'ruleExchange','Rule Exchange export import rules'},{'inspector','Rule Inspector'},{'diagnostics','Diagnostics Performance'},{'templates','Templates partial import'}}) do
@@ -738,7 +773,7 @@ function U.RenderNativeTemplates(page)
   if NP.ActivateSelectedTemplate then NP:ActivateSelectedTemplate() end
  end,true)
  local sharing=NP.GetModule and NP:GetModule('ProfileSharing',true)
- local sections={'healthBar','castBar','nameText','levelText','icons','buffs','target','range','threat','dynamicExecute','smartAuras','smartNameplates'}
+ local sections={'healthBar','castBar','nameText','levelText','icons','buffs','debuffs','target','range','threat','dynamicExecute','smartAuras','smartNameplates'}
  local sectionIndex=1;local sectionButton;local armedTemplate,armedSection
  local partial
  local choices={}
@@ -756,11 +791,16 @@ function U.RenderNativeTemplates(page)
   local encoded=NP.TemplateData and NP.TemplateData[selected]
   local ok,msg,data
   if sharing then ok,msg,data=sharing:ValidateImportString(encoded) end
-  if not ok or type(data[key])~='table' then NP:Print('Selected template has no explicit '..key..' section.');armedTemplate=nil;partial.label:SetText('Apply section only');return end
+  local auraKey=key=='buffs' or key=='debuffs'
+  if not ok or (not auraKey and type(data[key])~='table') or (auraKey and not (type(data.buffs)=='table' or type(data.auras)=='table' and type(data.auras[key])=='table')) then NP:Print('Selected template has no explicit '..key..' section.');armedTemplate=nil;partial.label:SetText('Apply section only');return end
   local merged=sharing:GetTemplatePreviewProfile(encoded)
-  if not merged or type(merged[key])~='table' then return end
+  if not merged or (not auraKey and type(merged[key])~='table') then return end
   armedTemplate=nil;armedSection=nil;partial.label:SetText('Apply section only')
-  U.ReplaceProfileSection({key},merged[key])
+  if auraKey then
+   U.ReplaceProfileSection({'auras',key},NP:AuraSettings(merged,key=='debuffs' and 1 or 2))
+  elseif key=='smartAuras' then
+   local a=copySettings(NP.db.profile.auras);a.buffs.smart=copySettings(merged[key]);a.debuffs.smart=copySettings(merged[key]);U.ReplaceProfileSection({'auras'},a)
+  else U.ReplaceProfileSection({key},merged[key]) end
  end)
  local outer,canvas,extent=frameScroll(heading,14,-115,1100,703)
  local gallery=T:Frame(canvas,0,0,1,1)

@@ -322,7 +322,7 @@ local auraListPopupContext
 
 local function TraverseBuffDB(info)
 	if not NotPlater.db or not NotPlater.db.profile then return end
-	local db = NotPlater.db.profile.buffs
+	local db = NotPlater:AuraSettings(NotPlater.db.profile, info[1] == "debuffs" and 1 or 2)
 	if not db then return end
 	for i = 2, #info - 1 do
 		local key = info[i]
@@ -505,11 +505,23 @@ end
 local function GetAuraList(listKey)
 	if not NotPlater.db or not NotPlater.db.profile then return {} end
 	local profile = NotPlater.db.profile
-	profile.buffs = profile.buffs or {}
-	profile.buffs.tracking = profile.buffs.tracking or {}
-	profile.buffs.tracking.lists = profile.buffs.tracking.lists or {}
-	profile.buffs.tracking.lists[listKey] = profile.buffs.tracking.lists[listKey] or {}
-	return profile.buffs.tracking.lists[listKey]
+    local b=NotPlater:AuraSettings(profile,listKey:lower():find('debuff') and 1 or 2)
+    b.tracking=b.tracking or {};b.tracking.lists=b.tracking.lists or {}
+    local tracking=b.tracking
+	if tracking.lists[listKey] == nil then
+		local legacy = tracking[listKey] or b[listKey]
+		local list = {}
+		if type(legacy) == "table" then
+			for key, entry in pairs(legacy) do
+				if type(entry) == "table" then
+					local copy = {}; for k, v in pairs(entry) do copy[k] = v end
+					list[key] = copy
+				else list[key] = entry end
+			end
+		end
+		tracking.lists[listKey] = list
+	end
+	return tracking.lists[listKey]
 end
 
 local function BuildAuraListValues(listKey)
@@ -987,7 +999,7 @@ end
 local function DrawMinimapTooltip()
     local tooltip = GameTooltip
     tooltip:ClearLines()
-    tooltip:AddDoubleLine("NotPlater", NotPlater.revision or "1.0.0")
+    tooltip:AddDoubleLine("NotPlater", NotPlater.revision or "1.1.0-CoA")
     tooltip:AddLine(" ")
     tooltip:AddLine(L["|cffeda55fLeft-Click|r to toggle the config window"], 0.2, 1, 0.2)
     tooltip:AddLine(L["|cffeda55fRight-Click|r to toggle the simulator frame"], 0.2, 1, 0.2)
@@ -3578,26 +3590,46 @@ local function LoadOptions()
         order = 1, type = "group", name = "Buff Layout",
         args = {auraFrame2 = originalBuffFrames.auraFrame2},
     }
-    -- Generic tracking/animation settings are a single underlying aura engine
-    -- in WotLK: exposed from both tabs, but shared. Frame layout is independent.
+    -- Both categories use the same scan engine but independent tracking
+    -- overrides and layouts. Shared legacy settings remain a fallback.
     options.args.debuffs = {
         order = 9.1, type = "group", childGroups = "tab",
         name = WithCategoryIcon("debuffs", "Debuffs"),
         get = BuffsGetWithDefaults, set = BuffsSet, args = debuffArgs,
     }
-    -- Separate presentation only: both categories retain original backing keys.
-    -- Do not display Buff/Enrage/Dispel-only controls on the Debuffs page.
+    -- Keep the original common keys for legacy profiles, with independent
+    -- category overrides for new tracking edits. Buff-specific controls stay on Buffs.
     local originalTracking=originalAuraArgs.tracking
-    local debuffAutomatic={}
-    for _,key in ipairs({'showPlayerAuras','showOtherPlayerAuras','showNpcDebuffs'}) do
-        debuffAutomatic[key]=originalTracking.args.automatic.args[key]
+    local function trackingOptions(g)
+        local suffix=g==1 and 'Debuffs' or 'Buffs'
+        local options={}
+        local function header(key,order,label) options[key]={type='header',order=order,name=L[label] or label} end
+        local function field(key,order,label,help)
+            options[key]={type='toggle',order=order,name=L[label] or label,desc=L[help] or help}
+            options[key..'Help']={type='description',order=order+.1,name=L[help] or help}
+        end
+        header('sourceHeader',0,'Aura Source')
+        field('showPlayerAuras',1,'Show My '..suffix,'Tracking help: mine')
+        field('showPartyRaidAuras',2,'Show Party / Raid '..suffix,'Tracking help: party')
+        field('showOtherPlayerAuras',3,"Show Other Players' "..suffix,'Tracking help: players')
+        field('showOtherNPCAuras',4,'Show NPC-Applied '..suffix,'Tracking help: npc')
+        field('showUnknownSourceAuras',5,'Show Unknown Source '..suffix,'Tracking help: unknown')
+        header('targetHeader',6,'Aura Target')
+        field('showNpc'..suffix,7,'Show '..suffix..' on NPCs','Tracking help: target npc')
+        field('showAurasOnPlayers',8,'Show '..suffix..' on Players','Tracking help: target player')
+        header('categoryHeader',9,'Aura Categories')
+        field('showCrowdControl',10,'Show Crowd Control '..suffix,'Tracking help: cc')
+        if g==2 then
+            field('showDispellableBuffs',11,'Show Dispellable Buffs','Dispellable buff visibility help')
+            field('showMagicBuffs',12,'Show Magic Buffs','Tracking help: magic')
+            field('showEnrageBuffs',13,'Show Enrage Buffs','Tracking help: enrage')
+            field('onlyShortDispellableOnPlayers',14,'Only Short Dispellable Buffs on Players','Tracking help: short')
+        end
+        options.priorityHelp={type='description',order=16,name=L['Tracking help: priority']}
+        return options
     end
-    local buffAutomatic={}
-    for _,key in ipairs({'showPlayerAuras','showOtherPlayerAuras','showNpcBuffs',
-        'showDispellableBuffs','showEnrageBuffs','showMagicBuffs','showCrowdControl',
-        'onlyShortDispellableOnPlayers'}) do
-        buffAutomatic[key]=originalTracking.args.automatic.args[key]
-    end
+    local debuffAutomatic=trackingOptions(1)
+    local buffAutomatic=trackingOptions(2)
     local function reducedTracking(automatic,blacklist,extra)
         return {order=6,type='group',name='Tracking',childGroups='tab',args={
             mode=originalTracking.args.mode,
@@ -3640,10 +3672,9 @@ local function LoadOptions()
     debuffArgs.tracking=reducedTracking(debuffAutomatic,'blacklistDebuffs','extraDebuffs')
     buffArgs.tracking=reducedTracking(buffAutomatic,'blacklistBuffs','extraBuffs')
     options.args.buffs.args = buffArgs
-    local function auraRead() return (NotPlater.db.profile.buffs.tracking or {}).customRules or "" end
+    local function auraRead() return (NotPlater:AuraSettings(NotPlater.db.profile,2).tracking or {}).customRules or '' end
     local function auraWrite(value)
-        NotPlater.db.profile.buffs.tracking = NotPlater.db.profile.buffs.tracking or {}
-        NotPlater.db.profile.buffs.tracking.customRules=value or ""
+        NotPlater:AuraSettings(NotPlater.db.profile,2).tracking.customRules=value or ''
         if NotPlater.Auras and NotPlater.Auras.ApplyProfile then NotPlater.Auras:ApplyProfile() end
         if NotPlater.CoANativeSkin then NotPlater.CoANativeSkin:MarkAllDirty() end
     end
@@ -3661,46 +3692,126 @@ local function LoadOptions()
     -- The two root General -> Enable toggles MUST NOT write to the
     -- shared buffs.general.enable.  It is a legacy master for the tracker.
     -- Map each root to its own existing aura container setting instead.
-    local function IndependentAuraGet(which, info)
-        if info[2] == "stackCounter" and info[3] == "general" and info[4] == "enable" then
-            local b = NotPlater.db.profile.buffs
-            local v = b[which == 1 and "auraFrame1" or "auraFrame2"].showStacks
-            if v == nil then v = b.stackCounter.general.enable end
-            return v ~= false
+    local function independent(which,info,...)
+        local b=NotPlater:AuraSettings(NotPlater.db.profile,which)
+        local frame=b[which==1 and 'auraFrame1' or 'auraFrame2']
+        local target,key
+        if info[2]=='general' and info[3]=='enable' then target,key=frame,'enable'
+        elseif info[2]=='stackCounter' and info[3]=='general' and info[4]=='enable' then
+            target,key=frame,'showStacks'
+            if select('#',...)==0 and target[key]==nil then return b.stackCounter.general.enable~=false end
+        else target,key=TraverseBuffDB(info) end
+        if not target then return end
+        if select('#',...)>0 then
+            target[key]=select('#',...)>1 and {...} or select(1,...)
+            RefreshAuraModule();NotifyAuraOptions();return
         end
-        if info[2] == "general" and info[3] == "enable" then
-            local db = NotPlater.db.profile.buffs
-            if which == 1 then return db.auraFrame1.enable ~= false end
-            return db.auraFrame2.enable ~= false
-        end
-        return BuffsGetWithDefaults(info)
+        local v=target[key];if type(v)=='table' and type(v[1])=='number' then return unpack(v) end
+        return v
     end
-    local function IndependentAuraSet(which, info, ...)
-        if info[2] == "stackCounter" and info[3] == "general" and info[4] == "enable" then
-            local b = NotPlater.db.profile.buffs
-            b[which == 1 and "auraFrame1" or "auraFrame2"].showStacks = select(1, ...) and true or false
-            RefreshAuraModule()
-            NotifyAuraOptions()
-            return
+    local function bind(args,which)
+        local result={}
+        for key,opt in pairs(args) do
+            local o={};for k,v in pairs(opt) do o[k]=v end
+            if o.args then o.args=bind(o.args,which) end
+            -- Direct getters on legacy dimensions use a fixed buffs path.
+            if o.type=='range' or o.type=='color' or o.type=='toggle' or o.type=='select' then
+                if key~='entries' then
+                    o.get=function(info) return independent(which,info) end
+                    o.set=function(info,...) return independent(which,info,...) end
+                end
+                o.disabled=nil
+            end
+            result[key]=o
         end
-        if info[2] == "general" and info[3] == "enable" then
-            local db = NotPlater.db.profile.buffs
-            local key = which == 1 and "auraFrame1" or "auraFrame2"
-            db[key] = db[key] or {}
-            db[key].enable = select(1, ...) and true or false
-            -- Maintain a running shared tracking engine even if one of the
-            -- two independent containers is hidden.
-            db.general.enable = true
-            RefreshAuraModule()
-            NotifyAuraOptions()
-            return
-        end
-        return BuffsSet(info, ...)
+        return result
     end
-    options.args.buffs.get = function(info) return IndependentAuraGet(2, info) end
-    options.args.buffs.set = function(info, ...) return IndependentAuraSet(2, info, ...) end
-    options.args.debuffs.get = function(info) return IndependentAuraGet(1, info) end
-    options.args.debuffs.set = function(info, ...) return IndependentAuraSet(1, info, ...) end
+    local function glowOptions(getRoot, categories)
+        local args={}
+        for i,pair in ipairs(categories) do
+            local key,label=pair[1],pair[2]
+            local function cfg()
+                local root=getRoot();root.glow=root.glow or {};root.glow[key]=root.glow[key] or (NotPlater.Glow:Defaults('cast')[key] or NotPlater.Glow:Defaults('aura')[key]);return root.glow[key]
+            end
+            local fields={}
+            local specs={{'enabled','Enable','toggle'},{'style','Style','select'},{'color','Color','color'},{'thickness','Thickness','range',1,8,1},{'spread','Spread / dash length','range',1,12,1},{'alpha','Intensity','range',0,1,.05},{'speed','Animation speed','range',.1,5,.1}}
+            for j,spec in ipairs(specs) do
+                local field=spec[1];local o={order=j,name=L[spec[2]] or spec[2],type=spec[3],get=function()local v=cfg()[field];if type(v)=='table' then return unpack(v) end;return v end,set=function(_,...)cfg()[field]=select('#',...)>1 and {...} or select(1,...);RefreshAuraModule();if NotPlater.CoANativeSkin then NotPlater.CoANativeSkin:MarkAllDirty(true);NotPlater.CoANativeSkin:RefreshSimulatorPreview() end end}
+                if o.type=='select' then o.values={static=L['Static Border'] or 'Static Border',soft=L['Soft Glow'] or 'Soft Glow',pulse=L['Pulse Glow'] or 'Pulse Glow',pixel=L['Pixel Glow'] or 'Pixel Glow'} elseif o.type=='range' then o.min,o.max,o.step=spec[4],spec[5],spec[6] elseif o.type=='color' then o.hasAlpha=false end
+                fields[field]=o
+            end
+            args[key]={type='group',name=L[label] or label,order=i,args=fields}
+        end
+        return {type='group',name=L['Glow'] or 'Glow',order=8,args=args}
+    end
+    local categories={{'dispellable','All dispel types (fallback)'},{'Magic','Magic'},{'Enrage','Enrage'},{'Poison','Poison'},{'Curse','Curse'},{'Disease','Disease'},{'defensiveCD','Defensive'},{'offensiveCD','Offensive'},{'crowdControl','Crowd Control'},{'custom','Custom rule'},{'mine','Own auras'},{'all','All auras'}}
+    for _,which in ipairs({1,2}) do
+        local key=which==1 and 'debuffs' or 'buffs';local root=options.args[key]
+        root.args=bind(root.args,which)
+        root.get=function(info)return independent(which,info)end
+        root.set=function(info,...)return independent(which,info,...)end
+        local a=root.args
+        a.rules={type='group',name='Aura Rules',order=3,args={editor=NotPlater:InlineRuleTable(which==1 and 'auraDebuff' or 'auraBuff')}}
+        a.general.args.maxAuras={type='range',name=L['Maximum visible auras'] or 'Maximum visible auras',order=4.5,min=1,max=40,step=1,get=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras or 20 end,set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras=v;RefreshAuraModule()end}
+        a.general.args.stackSimilarAuras={type='toggle',name=L['Stack similar auras'] or 'Stack similar auras',order=5}
+        a.general.args.mergeByOwner={type='toggle',name=L['Merge only auras from the same caster'] or 'Merge only auras from the same caster',order=5.5}
+        a.general.args.sortAuras={type='toggle',name=L['Sort auras'] or 'Sort auras',order=6}
+        a.general.args.showShortestStackTime={type='toggle',name=L['Shortest remaining time'] or 'Shortest remaining time',order=7}
+        a.general.args.showAnimations={type='toggle',name=L['Animate remaining time'] or 'Animate remaining time',order=8}
+        a.swipeAnimation.args.style={type='select',name=L['Direction'] or 'Direction',order=3,values={vertical=L['Vertical'] or 'Vertical',horizontal=L['Horizontal'] or 'Horizontal'}}
+        a.swipeAnimation.args.color={type='color',name=L['Fill color'] or 'Fill color',order=4,hasAlpha=true}
+        a.auraTimer.args.general.args.timeFormatHelp={type='description',name=L['Aura timer format help'],order=1.5}
+        local automatic=a.tracking.args.automatic.args
+        for field,opt in pairs(automatic) do
+            if opt.type=='toggle' then
+                local k=field
+                local function settings() return NotPlater:NormalizeAuraTracking(NotPlater:AuraSettings(NotPlater.db.profile,which),which) end
+                opt.get=function() return settings()[k]~=false end
+                opt.set=function(_,v) settings()[k]=not not v;RefreshAuraModule();NotifyAuraOptions() end
+                opt.disabled=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).tracking.mode=='MANUAL' end
+            end
+        end
+        a.auraTimer.args.general.args.hideExternalTimer=nil
+        a.auraTimer.args.position.args.anchorTarget=nil;a.stackCounter.args.position.args.anchorTarget=nil
+        local frame=a.frames.args[which==1 and 'auraFrame1' or 'auraFrame2'].args
+        frame.anchorTarget.values=which==1 and {healthBar='Health bar',castBar='Cast bar'} or {healthBar='Health bar',castBar='Cast bar',aurasDebuffs='Debuffs (when visible)'}
+        a.borderColors.args.dispellable={type='color',name='Dispellable',order=10,hasAlpha=true}
+        a.borderColors.args.enrage={type='color',name='Enrage',order=11,hasAlpha=true}
+        a.borderColors.args.borderStyle.get=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).border.style end
+        a.borderColors.args.borderStyle.set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).border.style=v;RefreshAuraModule()end
+        a.glow=glowOptions(function()return NotPlater:AuraSettings(NotPlater.db.profile,which)end,categories)
+        local function dispel() return NotPlater:AuraSettings(NotPlater.db.profile,which).dispel end
+        local dd={mode={type='select',name=L['Dispel glow mode'] or 'Dispel glow mode',order=1,values={all=L['All reported dispel types'] or 'All reported dispel types',player=L['Player can dispel (configured spells)'] or 'Player can dispel (configured spells)',custom=L['Custom aura list'] or 'Custom aura list',off='Off'},get=function()return dispel().mode end,set=function(_,v)dispel().mode=v;RefreshAuraModule()end},
+          help={type='description',name='Player mode requires verified spell IDs that remove this aura type. Only learned spells are matched. Buffs use hostile purge; Debuffs use friendly cleanse. This is capability, not cooldown/range or immunity.',order=0}}
+        for i,k in ipairs({'list','Magic','Enrage','Poison','Curse','Disease'}) do
+            local field=k;dd[field]={type='input',multiline=3,name=field=='list' and 'Custom aura IDs / names' or field..' dispel spell IDs',order=i+2,get=function()return dispel()[field] or '' end,set=function(_,v)dispel()[field]=v;NotPlater.AuraDispel:Invalidate();RefreshAuraModule()end}
+        end
+        a.glow.args.dispel={type='group',name=L['Dispel detection'] or 'Dispel detection',order=0,args=dd}
+        local smart={}
+        local smartFields={
+            {'enable','Enable Smart Auras','Smart Auras help: enable','toggle'},
+            {'separateImportant','Separate important auras','Smart Auras help: separate','toggle'},
+            {'hidePermanent','Hide non-important permanent auras','Smart Auras help: permanent','toggle'},
+            {'hideUnderLoad','Hide non-important foreign auras (24+ plates)','Smart Auras help: load','toggle'},
+            {'cc','Crowd Control','Smart Auras help: cc','input'},
+            {'defensive','Defensive','Smart Auras help: defensive','input'},
+            {'offensive','Offensive','Smart Auras help: offensive','input'},
+            {'ownScale','Own aura icon scale','Smart Auras help: own','range'},
+            {'otherScale','Other aura icon scale','Smart Auras help: other','range'},
+        }
+        smart.help={type='description',name=L['Smart Auras help: lists'],order=0}
+        for i,spec in ipairs(smartFields) do
+            local field=spec[1];local kind=spec[4]
+            local function settings()return NotPlater:AuraSettings(NotPlater.db.profile,which).smart end
+            smart[field]={type=kind,name=L[spec[2]] or spec[2],desc=L[spec[3]],order=i*2,multiline=kind=='input' and 4 or nil,
+                get=function()local v=settings()[field];if v~=nil then return v end;return kind=='range' and 1 or (kind=='input' and '' or false)end,
+                set=function(_,v)settings()[field]=v;RefreshAuraModule()end}
+            if kind=='range' then smart[field].min=.5;smart[field].max=1;smart[field].step=.05 end
+            smart[field..'Help']={type='description',name=L[spec[3]],order=i*2+1}
+        end
+        a.smart={type='group',name=L['Smart Auras'] or 'Smart Auras',order=9,args=smart}
+    end
+    options.args.castBar.args.glow=glowOptions(function()return NotPlater.db.profile.castBar.statusBar.general end,{{'important','Important casts'},{'interruptible','Interruptible casts'},{'uninterruptible','Uninterruptible casts'}})
 
 	options.args.stacking = {
 		order = 10,
@@ -3997,9 +4108,9 @@ local function LoadOptions()
     }
     local function ResetCategory(key)
         local profileDefaults = NotPlater.defaults and NotPlater.defaults.profile
-        if key == "debuffs" then
-            if not (profileDefaults and profileDefaults.buffs and profileDefaults.buffs.auraFrame1) then return end
-            NotPlater.db.profile.buffs.auraFrame1 = CopyTable(profileDefaults.buffs.auraFrame1)
+        if key == 'debuffs' or key == 'buffs' then
+            local fresh={buffs=profileDefaults.buffs,smartAuras=profileDefaults.smartAuras}
+            NotPlater.db.profile.auras[key]=NotPlater:AuraSettings(fresh,key=='debuffs' and 1 or 2)
         else
             local defaults = profileDefaults and profileDefaults[key]
             if type(defaults) ~= "table" then return end
@@ -4121,6 +4232,7 @@ function NotPlater:WriteFeatureRows(mode,rows,default)
  if field then
   local tokens={};for _,r in ipairs(rows) do if r.enabled~=false then local id,name=clean(r.id),clean(r.name);if id:match('^%d+$') then tokens[#tokens+1]=id elseif name~='' then tokens[#tokens+1]=name end end end
   cfg[field]=table.concat(tokens,',')
+  for g=1,2 do self:AuraSettings(self.db.profile,g).smart[field]=cfg[field] end
  elseif mode=='executeExtra' then
   local values={default or defaultExecute(cfg)};local seen={[values[1]]=true}
   for _,r in ipairs(rows) do local n=tonumber(r.id);if r.enabled~=false and n and n%1==0 and n>=1 and n<=99 and not seen[n] and #values<8 then values[#values+1]=n;seen[n]=true end end
@@ -4151,6 +4263,7 @@ local function AddCoAFeatureOptions(tree)
                     local value=...
                     if kind=='color' then value={...} end
                     NotPlater.db.profile[key][field]=value
+                    if key=='smartAuras' then for g=1,2 do NotPlater:AuraSettings(NotPlater.db.profile,g).smart[field]=value end end
                     NotPlater:Reload()
                 end
                 if kind=='range' then opt.min, opt.max,opt.step=def[4],def[5],def[6] end
@@ -4167,7 +4280,7 @@ local function AddCoAFeatureOptions(tree)
         {'markers','Show markers','toggle'},{'markerWidth','Marker width','range',1,5,1},{'markerColor','Marker color','color'},
         {'highlight','Highlight below highest threshold','toggle'},{'borderWidth','Border width','range',1,5,1},{'borderColor','Execute border color','color'},
     })
-    group('smartAuras','Smart Auras',{
+    group('smartAuras','Smart Auras (apply to both groups)',{
         {'enable','Enable Smart Auras','toggle'}, {'help','Manage spell lists in the category tabs. Custom rules and blacklist still apply.','description'},
         {'ownScale','Own debuff icon scale','range',.5,1,.05},{'otherScale','Other debuff icon scale','range',.5,1,.05},
         {'separateImportant','Separate important auras into their own rows','toggle'},{'hidePermanent','Hide non-important permanent auras','toggle'},{'hideUnderLoad','Hide non-important foreign auras (24+ plates)','toggle'},
@@ -4179,7 +4292,7 @@ local function AddCoAFeatureOptions(tree)
         for i,item in ipairs(items) do root.args[item[1]]={type='group',name=item[2],order=i+1,args={}} end
     end
     tabs('dynamicExecute',{{'extra','Additional Markers'},{'specs','Spec Overrides'}})
-    tabs('smartAuras',{{'cc','Crowd Control'},{'defensive','Defensive'},{'offensive','Offensive'}})
+    tree.args.smartAuras=nil -- independently editable within Buffs / Debuffs; legacy profile data retained
     local old=tree.args.healthBar.args.statusBar.args.general.args
     for _,field in ipairs({'executeMarkerEnabled','executeMarkerPercent','lowHealthEnabled','lowHealthThreshold','lowHealthColor'}) do
         old[field]=nil
@@ -4218,7 +4331,11 @@ SLASH_NOTPLATER1='/notplater'
 SLASH_NOTPLATER2='/np'
 SlashCmdList['NOTPLATER']=function(input)
  local command=(input or ''):match('^%s*(%S*)') or ''
- if command=='role' then
+ if command=='version' and NotPlater.VersionCheck then NotPlater.VersionCheck:Status()
+ elseif command=='update' and NotPlater.VersionCheck then NotPlater.VersionCheck:Scan(true)
+ elseif command=='versions' and NotPlater.VersionCheck then NotPlater.VersionCheck:List()
+ elseif command=='updates' and NotPlater.OpenNativeSettings then NotPlater:OpenNativeSettings('updates')
+ elseif command=='role' then
     local skin=NotPlater.CoANativeSkin
     if skin and skin.GetPlayerThreatRole then NotPlater:Print('Automatic threat role: '..skin:GetPlayerThreatRole()) end
  elseif command=='minimap' then ToggleMinimap()
@@ -4242,7 +4359,7 @@ register:SetScript("OnShow", function(self)
 		args = {
 			help = {
 				type = "description",
-				name = sformat("NotPlater %s is a feature rich nameplate addon based on Nameplates Modifier (Design inspired by Plater).", NotPlater.revision or "1.0.0"),
+				name = sformat("NotPlater %s is a feature rich nameplate addon based on Nameplates Modifier (Design inspired by Plater).", NotPlater.revision or "1.1.0-CoA"),
 			},
 		},
 	})

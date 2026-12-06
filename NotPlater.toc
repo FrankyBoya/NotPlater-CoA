@@ -1,6 +1,6 @@
 ## Interface: 30300
 ## Title: NotPlater - CoA Edition
-## Version: 1.0.0
+## Version: 1.1.0-CoA
 ## Notes: Customizable nameplates for ArdenWow / Conquest of Azeroth (3.3.5 client)
 ## Author: RichSteini (original); Frankyboya (Frankysun) (CoA Edition)
 ## SavedVariables: NotPlaterDB
@@ -31,12 +31,16 @@ UI\NativeOptions.lua
 UI\MainWindow.lua
 
 # Modules
+modules\versionCheck.lua
 modules\diagnostics.lua
 modules\filters.lua
 modules\ruleTableEditor.lua
 modules\templates.lua
 modules\nameText.lua
 modules\stacking.lua
+modules\aura\settings.lua
+modules\aura\dispel.lua
+modules\glow.lua
 modules\coaNativeSkin.lua
 modules\aura\auras.lua
 

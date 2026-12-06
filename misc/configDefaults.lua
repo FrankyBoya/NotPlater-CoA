@@ -794,6 +794,7 @@ function NotPlater:LoadDefaultConfig()
                 },
                 swipeAnimation = {
                     style = "vertical",
+                    color = {0, 0, 0, 0.58},
                     texture = "Texture 2",
                     showSwipe = true,
                     invertSwipe = true,
@@ -861,7 +862,9 @@ function NotPlater:LoadDefaultConfig()
                 general = {
                     showOnConfig = true,
                     previewScenario = "boss",
-                    sampleName = "", sampleSpell = "", sampleDebuffs = "", sampleBuffs = "", sampleHealth = 0,
+                    showCastGlow = true, castGlowStyle = "inherit",
+                    sampleName = "", sampleNPC = "",
+                    sampleSpell = "", sampleDebuffs = "", sampleBuffs = "", sampleHealth = 0,
                 },
                 size = {
                     width = 240,
@@ -870,4 +873,5 @@ function NotPlater:LoadDefaultConfig()
             },
         },
     }
+    if self.Glow then self.defaults.profile.castBar.statusBar.general.glow=self.Glow:Defaults('cast') end
 end

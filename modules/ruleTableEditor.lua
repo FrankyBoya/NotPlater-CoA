@@ -25,7 +25,7 @@ local function configuration(mode)
     if mode=='cast' or mode=='interrupt' then return p.castBar.statusBar.general end
     if mode=='boss' then return p.icons.bossIcon.general end
     if mode=='priority' or mode=='highlight' then return p.healthBar.statusBar.general end
-    if mode=='aura' or mode=='auraBuff' or mode=='auraDebuff' then return p.buffs.tracking end
+    if mode=='aura' or mode=='auraBuff' or mode=='auraDebuff' then return NP:AuraSettings(p,mode=='auraDebuff' and 1 or 2).tracking end
 end
 local keys={cast='castTableRows', priority='priorityTableRows', highlight='highlightTableRows', aura='auraTableRows',auraBuff='auraBuffTableRows',auraDebuff='auraDebuffTableRows',interrupt='interruptTableRows',boss='bossTableRows'}
 local legacy={cast='castRules', priority='priorityNPCColors', highlight='npcHighlightRules', aura='customRules',auraBuff='customRules',auraDebuff='customRules',interrupt='uninterruptibleSpells',boss='extraBossNPCIDs'}
@@ -100,7 +100,7 @@ end
 local function changed()
     refreshArgs()
     if NP.CoANativeSkin then
-        NP.CoANativeSkin:MarkAllDirty()
+        NP.CoANativeSkin:MarkAllDirty(true)
         if NP.CoANativeSkin.RefreshSimulatorPreview then NP.CoANativeSkin:RefreshSimulatorPreview() end
     end
     local reg=LibStub and LibStub('AceConfigRegistry-3.0', true)
