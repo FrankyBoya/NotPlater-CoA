@@ -3,6 +3,9 @@ local NP=NotPlater
 local G={};NP.Glow=G
 local active={}
 local activePixels=0
+local emptyConfig={}
+local auraChoiceKeys={}
+local castChoiceKeys={}
 local states=setmetatable({}, {__mode='k'})
 local driver=CreateFrame('Frame');driver:Hide()
 local WHITE='Interface\\Buttons\\WHITE8X8'
@@ -43,18 +46,30 @@ local function activate(s)
             if kind=='pixel' then activePixels=activePixels+1 end
             active[s]=kind
         end
-        driver:Show()
+        if not driver:IsShown() then driver:Show() end
     end
 end
 function G:Hide(frame)
     if not frame then return end
-    local s=states[frame];if not s then return end
+    local s=states[frame];if not s or not s.enabled then return end
     s.enabled=false;s.pixelTime=nil;s.layer:Hide();deactivate(s)
 end
 local function texture(s,index,path)
     local t=s.edges[index]
-    if not t then t=s.layer:CreateTexture(nil,'OVERLAY');s.edges[index]=t end
-    t:SetTexture(path);t:ClearAllPoints();return t
+    if not t then
+        local d=NP.Diagnostics;local started=d:Level()=='detailed' and d:Start()
+        t=s.layer:CreateTexture(nil,'OVERLAY');s.edges[index]=t
+        if started then
+            local cost=math.max(0,debugprofilestop()-started);s.layoutResourceMs=(s.layoutResourceMs or 0)+cost;d:Measure('Glow/Create texture',cost)
+        end
+    end
+    s.paths=s.paths or {}
+    if s.paths[index]~=path then
+        local d=NP.Diagnostics;local started=d:Level()=='detailed' and d:Start()
+        t:SetTexture(path);s.paths[index]=path
+        if started then local cost=math.max(0,debugprofilestop()-started);s.layoutResourceMs=(s.layoutResourceMs or 0)+cost;d:Measure('Glow/Assign texture',cost) end
+    end
+    t:ClearAllPoints();return t
 end
 local function side(t,f,index,offset,width)
     if index==1 then
@@ -75,11 +90,15 @@ local function drawPixels(s,now)
     local t=s.thickness
     -- Centreline of the outer contour. Quads overlap at bends, with no gap.
     w,h=w+t,h+t
-    local perimeter=2*(w+h)
-    local lengths=s.lengths or {};s.lengths=lengths;lengths[1],lengths[2],lengths[3],lengths[4]=w,h,w,h
+    if s.geomW~=w or s.geomH~=h or s.geomT~=t or s.geomSpread~=s.spread then
+        s.geomW,s.geomH,s.geomT,s.geomSpread=w,h,t,s.spread
+        s.perimeter=2*(w+h)
+        s.lengths=s.lengths or {};s.lengths[1],s.lengths[2],s.lengths[3],s.lengths[4]=w,h,w,h
+        s.dash=math.min(s.spread*1.6,s.perimeter/8*.65,math.min(w,h)*.9)
+    end
+    local perimeter,lengths,dash=s.perimeter,s.lengths,s.dash
     local rects=s.pixelRects or {};s.pixelRects=rects
-    local dash=math.min(s.spread*1.6,perimeter/8*.65,math.min(w,h)*.9)
-    local dt=math.max(0,math.min(.25,now-(s.pixelTime or now)))
+    local dt=math.max(0,now-(s.pixelTime or now))
     s.pixelTime=now;s.pixelPhase=((s.pixelPhase or 0)+dt*s.speed*.35)%1
     local phase=s.pixelPhase*perimeter
     for i=1,8 do
@@ -112,9 +131,10 @@ local function drawPixels(s,now)
     end
 end
 function G:Show(frame,cfg,rule)
+    if not NP.Diagnostics:TestAllows('glow') then self:Hide(frame);return end
     local mode=rule and rule.glowMode or 'inherit'
     if mode=='off' or ((not cfg or not cfg.enabled) and (mode=='inherit' or mode=='')) then self:Hide(frame);return end
-    cfg=cfg or {};local style=mode~='inherit' and mode~='' and mode or cfg.style or 'soft'
+    cfg=cfg or emptyConfig;local style=mode~='inherit' and mode~='' and mode or cfg.style or 'soft'
     if style~='static' and style~='soft' and style~='pulse' and style~='pixel' then self:Hide(frame);return end
     local r,g,b=color(rule and rule.glowColor and rule.glowColor~='' and rule.glowColor or cfg.color)
     local thickness=clamp(rule and rule.glowThickness or cfg.thickness,2,1,8)
@@ -123,20 +143,28 @@ function G:Show(frame,cfg,rule)
     local speed=clamp(rule and rule.glowSpeed or cfg.speed,1,.1,5)
     local s=states[frame]
     if not s then
+        local d=NP.Diagnostics;local createStart=d:Level()=='detailed' and d:Start()
         local layer=CreateFrame('Frame',nil,frame);layer:SetAllPoints(frame);layer:EnableMouse(false);layer:Hide()
         s={layer=layer,edges={},frame=frame};states[frame]=s
         layer:SetScript('OnHide',function() deactivate(s) end)
         layer:SetScript('OnShow',function() activate(s) end)
         if NP.Diagnostics then NP.Diagnostics:Count('Glow frames created') end
+        if createStart then d:Stop('Glow/Create frame',createStart) end
     end
     local level=frame:GetFrameLevel()+1
     if s.layer:GetFrameLevel()~=level then s.layer:SetFrameLevel(level) end
-    local signature=table.concat({style,r,g,b,thickness,spread,alpha,speed},':')
-    local changed=s.signature~=signature
+    local family=(style=='soft' or style=='pulse') and 'halo' or style
+    local geometryChanged=s.family~=family or s.thickness~=thickness or (style~='static' and s.spread~=spread)
+    local appearanceChanged=s.r~=r or s.g~=g or s.b~=b or s.alpha~=alpha
+    local changed=geometryChanged or appearanceChanged
     local wasEnabled=s.enabled
     local wasPixel=s.pixel
-    if changed then
-        s.signature=signature
+    if geometryChanged then
+        local diag=NP.Diagnostics
+        local perf=NP.db and NP.db.profile and NP.db.profile.performance
+        local started=perf and perf.diagnostics and diag and diag:Start()
+        s.layoutResourceMs=0
+        s.style,s.r,s.g,s.b,s.alpha=style,r,g,b,alpha
         -- Solid outside contour, with its two horizontal sides extending over corners.
         if style~='pixel' then for i=1,4 do
             local t=texture(s,i,WHITE)
@@ -164,32 +192,75 @@ function G:Show(frame,cfg,rule)
         if style=='pixel' then
             for _,t in ipairs(s.edges) do t:Hide() end
             if not s.pixels then
+                local pixelStart=started and diag:Start()
                 s.pixels={}
                 for i=1,16 do local t=s.layer:CreateTexture(nil,'OVERLAY');t:SetTexture(WHITE);s.pixels[i]=t end
+                if pixelStart then local cost=math.max(0,debugprofilestop()-pixelStart);s.layoutResourceMs=s.layoutResourceMs+cost;diag:Measure('Glow/Create pixel textures',cost) end
             end
             for _,t in ipairs(s.pixels) do t:SetVertexColor(r,g,b,alpha);t:Hide() end
         elseif s.pixels then for _,t in ipairs(s.pixels) do t:Hide() end end
+        if started then
+            local cost=math.max(0,debugprofilestop()-started)
+            diag:Measure('Glow/Layout geometry + style (excl resources)',math.max(0,cost-s.layoutResourceMs),'style='..style)
+            diag:Measure('Glow/Layout',cost,'style='..style)
+        end
+    elseif appearanceChanged then
+        s.r,s.g,s.b,s.alpha=r,g,b,alpha
+        if style=='pixel' then for _,t in ipairs(s.pixels or {}) do t:SetVertexColor(r,g,b,alpha) end
+        else for i,t in ipairs(s.edges) do t:SetVertexColor(r,g,b,i<=4 and alpha or alpha*.72) end end
     end
+    s.style,s.family=style,family
     s.enabled=true;s.pulse=style=='pulse';s.pixel=style=='pixel';s.speed=speed;s.spread=spread;s.thickness=thickness
-    s.layer:Show()
+    if not s.layer:IsShown() then s.layer:Show() end
     if s.pixel then
-        s.layer:SetAlpha(1)
+        if s.layer:GetAlpha()~=1 then s.layer:SetAlpha(1) end
         if not wasEnabled or not wasPixel then s.pixelTime=nil;s.pixelPhase=0 end
         if changed or not wasEnabled then drawPixels(s,GetTime()) end
         activate(s)
-    elseif s.pulse then activate(s) else deactivate(s);s.layer:SetAlpha(1) end
+    elseif s.pulse then activate(s) else deactivate(s);if s.layer:GetAlpha()~=1 then s.layer:SetAlpha(1) end end
 end
-local elapsed=0
-driver:SetScript('OnUpdate',function(_,dt)
-    elapsed=elapsed+dt;local pulseTick=elapsed>=.05;if pulseTick then elapsed=elapsed%.05 end
-    if not pulseTick and activePixels==0 then return end
+function G:AnimationRate()
+    local perf=NP.db and NP.db.profile and NP.db.profile.performance or emptyConfig
+    local rate=perf.glowRate or 'adaptive'
+    if rate=='adaptive' then
+        local native=NP.CoANativeSkin
+        local n=native and (native.activeCount or native.lastActiveCount or 0) or 0
+        local load=native and native.npLoad or 0
+        if n>=30 and load>1/45 then return 30 end
+        if n>=16 or activePixels>=8 or load>1/90 then return 60 end
+        return 120
+    end
+    if rate=='unlimited' then return 0 end
+    return clamp(rate,60,30,120)
+end
+local pulseElapsed,pixelElapsed=0,0
+driver:SetScript('OnUpdate',NP.Diagnostics:WrapWork(function(_,dt)
+    local rate=G:AnimationRate()
+    local interval=rate>0 and 1/rate or 0
+    local pulseInterval=rate>0 and 1/math.min(rate,60) or 0
+    pulseElapsed=pulseElapsed+dt;pixelElapsed=pixelElapsed+dt
+    local pulseTick=pulseInterval==0 or pulseElapsed>=pulseInterval
+    local pixelTick=interval==0 or pixelElapsed>=interval
+    if pulseTick then pulseElapsed=pulseInterval==0 and 0 or pulseElapsed%pulseInterval end
+    if pixelTick then pixelElapsed=interval==0 and 0 or pixelElapsed%interval end
+    if not pulseTick and (activePixels==0 or not pixelTick) then return end
+    local perf=NP.db and NP.db.profile and NP.db.profile.performance or emptyConfig
+    local diag=NP.Diagnostics
+    local start=perf.diagnostics and diag and diag:Start()
     local now=GetTime()
     for s in pairs(active) do
         if s.layer:IsVisible() then
-            if s.pixel then drawPixels(s,now) elseif s.pulse and pulseTick then s.layer:SetAlpha(.65+.35*math.sin(now*s.speed*6.283185)) end
+            if s.pixel and pixelTick then
+                local t=start and diag:Start();drawPixels(s,now);if t then diag:Stop('Glow/Pixel animation',t) end
+            elseif s.pulse and pulseTick then
+                local t=start and diag:Start();s.layer:SetAlpha(.65+.35*math.sin(now*s.speed*6.283185));if t then diag:Stop('Glow/Pulse animation',t) end
+            end
         else deactivate(s) end
     end
-end)
+    if start then diag:Stop('Glow/Update',start) end
+end,'glow animation'))
+function G:HideAll() for frame in pairs(states) do self:Hide(frame) end end
+function G:ActivePixelCount() return activePixels end
 function G:Counts()
     local frames,animated=0,0
     for _,s in pairs(states) do if s.enabled and s.layer:IsVisible() then frames=frames+1 end end
@@ -204,14 +275,21 @@ local function choose(options,keys,rule)
     end
     if rule and rule.glowMode and rule.glowMode~='inherit' then return fallback end
 end
+local function glowClock()
+    local perf=NP.db and NP.db.profile and NP.db.profile.performance
+    return perf and perf.diagnostics and NP.Diagnostics and NP.Diagnostics:Start()
+end
 function G:Cast(frame,rules,rule,important,immune,knownInterruptible)
-    local keys={}
+    local started=glowClock()
+    local keys=castChoiceKeys;for i=#keys,1,-1 do keys[i]=nil end
     if important then keys[#keys+1]='important' end
     if immune then keys[#keys+1]='uninterruptible' elseif knownInterruptible then keys[#keys+1]='interruptible' end
-    self:Show(frame,choose(rules.glow or {},keys,rule),rule)
+    self:Show(frame,choose(rules.glow or emptyConfig,keys,rule),rule)
+    if started then NP.Diagnostics:Stop('Glow/Cast resolve + show',started) end
 end
 function G:Aura(frame,b,a,g,unit,preview)
-    local keys={}
+    local started=glowClock()
+    local keys=auraChoiceKeys;for i=#keys,1,-1 do keys[i]=nil end
     if a.rule then keys[#keys+1]='custom' end
     if a.glowCategory and a.glowCategory~='dispellable' and a.glowCategory~='enrage' then keys[#keys+1]=a.glowCategory end
     if NP.AuraDispel:Allows(b,a,g,unit,preview) then
@@ -220,5 +298,6 @@ function G:Aura(frame,b,a,g,unit,preview)
     end
     if a.mine then keys[#keys+1]='mine' end
     keys[#keys+1]='all'
-    self:Show(frame,choose(b.glow or {},keys,a.rule),a.rule)
+    self:Show(frame,choose(b.glow or emptyConfig,keys,a.rule),a.rule)
+    if started then NP.Diagnostics:Stop('Glow/Aura resolve + show',started) end
 end

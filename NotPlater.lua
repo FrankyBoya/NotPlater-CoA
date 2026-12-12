@@ -1,7 +1,7 @@
 local addonName=...
 NotPlater=LibStub("AceAddon-3.0"):NewAddon("NotPlater","AceEvent-3.0","AceHook-3.0")
 NotPlater.addonName=addonName or "NotPlater"
-NotPlater.revision=(GetAddOnMetadata and GetAddOnMetadata(NotPlater.addonName,"Version")) or "1.1.0-CoA"
+NotPlater.revision=(GetAddOnMetadata and GetAddOnMetadata(NotPlater.addonName,"Version")) or "1.1.1-CoA"
 NotPlater.clientInterface=GetBuildInfo and select(4,GetBuildInfo()) or 0
 NotPlater.isWrathClient=NotPlater.clientInterface>=30000 and NotPlater.clientInterface<40000
 -- Compatibility for code that iterates old plates; never populated by Native.
@@ -99,6 +99,7 @@ function NotPlater:OnEnable()
     if self.db then self:Reload();if self.CoANativeSkin then self.CoANativeSkin:Enable() end end
 end
 function NotPlater:OnDisable()
+    if self.Diagnostics then self.Diagnostics:RestoreTestStacking();self.Diagnostics:NativeOnlyObserver(false);self.Diagnostics.testDisabled=nil;self.Diagnostics.testNativeWasStarted=nil end
     if self.VersionCheck then self.VersionCheck:Disable() end
     if self.CoANativeSkin then self.CoANativeSkin:Disable() end
     if self._previousClassCVar~=nil then writeCVar(CLASS_CVAR,self._previousClassCVar);self._previousClassCVar=nil end

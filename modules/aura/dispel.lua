@@ -3,30 +3,56 @@ local NP=NotPlater
 local D={};NP.AuraDispel=D
 local types={Magic=true,Enrage=true,Poison=true,Curse=true,Disease=true}
 D.types=types
-local book,at={},nil
-function D:Invalidate() at=nil end
+local book,at,pending={},nil,nil
+local scratch={}
+local knownLists,knownCount={},0
+function D:Invalidate() pending=pending or GetTime()+.25 end
 local function refreshBook()
     local now=GetTime()
-    if at and now-at<3 then return end
-    at=now;book={}
-    if type(GetNumSpellTabs)~='function' or type(GetSpellTabInfo)~='function' or type(GetSpellName)~='function' then return end
+    if at and not (pending and now>=pending) and now-at<60 then return false end
+    local periodic=not at or now-at>=60
+    at=now;pending=nil
+    if type(GetNumSpellTabs)~='function' or type(GetSpellTabInfo)~='function' or type(GetSpellName)~='function' then return false end
+    local nextBook=scratch;for key in pairs(nextBook) do nextBook[key]=nil end
     for i=1,GetNumSpellTabs() do
         local _,_,offset,count=GetSpellTabInfo(i)
         for j=(offset or 0)+1,(offset or 0)+(count or 0) do
             local name=GetSpellName(j,BOOKTYPE_SPELL or 'spell')
-            if name then book[name:lower()]=true end
+            if name then nextBook[name:lower()]=true end
         end
     end
+    local changed=false
+    for key in pairs(book) do if not nextBook[key] then changed=true;break end end
+    if not changed then for key in pairs(nextBook) do if not book[key] then changed=true;break end end end
+    if changed then scratch=book;book=nextBook end
+    -- Periodic retry also refreshes missing spell metadata without forcing a
+    -- global aura redraw when the known spellbook is identical.
+    if changed or periodic then knownLists={};knownCount=0 end
+    if NP.Diagnostics then NP.Diagnostics:Count(changed and 'Dispel spellbook changed' or 'Dispel spellbook unchanged') end
+    return changed
+end
+function D:Service(profile,force)
+    local a=profile and profile.auras
+    if not a or not ((a.buffs and a.buffs.dispel and a.buffs.dispel.mode=='player') or (a.debuffs and a.debuffs.dispel and a.debuffs.dispel.mode=='player')) then return false end
+    if force then at=nil end
+    return refreshBook()
 end
 local function knows(list)
-    refreshBook()
-    for token in tostring(list or ''):gmatch('[^,;\r\n]+') do
+    -- The in-world ticker refreshes the spellbook snapshot; the initial query
+    -- also supports standalone previews and offline configuration.
+    if not at then refreshBook() end
+    list=tostring(list or '')
+    local cached=knownLists[list];if cached~=nil then return cached end
+    local found=false
+    for token in list:gmatch('[^,;\r\n]+') do
         token=token:match('^%s*(.-)%s*$')
         local id=tonumber(token)
         local name=id and type(GetSpellInfo)=='function' and GetSpellInfo(id)
-        if name and book[name:lower()] then return true end
+        if name and book[name:lower()] then found=true;break end
     end
-    return false
+    if knownCount>=64 then knownLists={};knownCount=0 end
+    knownLists[list]=found;knownCount=knownCount+1
+    return found
 end
 local function listed(list,a)
     for token in tostring(list or ''):gmatch('[^,;\r\n]+') do

@@ -227,11 +227,12 @@ function NotPlater:UpdateNativeNameplateLayout()
     end
     local enabled = cfg and cfg.general and cfg.general.enable
     local engineOn = self:GetNativeNameplateMode()
+    local testOff=self.Diagnostics and not self.Diagnostics:TestAllows('stacking')
     local desired = {
         -- CoA C_NamePlateManager.CheckNamePlateMotion REQUIRES overlap=true.
         -- Overlap=false was disabling smooth stacking in all earlier builds.
         nameplateAllowOverlap = enabled and engineOn and "1" or self._npOriginalNativeCVars.nameplateAllowOverlap,
-        nameplateSmoothStacking = enabled and engineOn and "1" or self._npOriginalNativeCVars.nameplateSmoothStacking,
+        nameplateSmoothStacking = testOff and '0' or (enabled and engineOn and '1' or self._npOriginalNativeCVars.nameplateSmoothStacking),
     }
     for name, value in pairs(desired) do
         if value and SafeCVar(name) ~= value then SafeSetCVar(name, value) end
@@ -251,7 +252,7 @@ function NotPlater:UpdateNativeNameplateLayout()
     end
     -- The diagnostics found these names, but not their signatures. Call only
     -- documented zero-argument manager refresh methods, protected by pcall.
-    if enabled and engineOn and type(C_NamePlateManager) == "table" then
+    if enabled and engineOn and not testOff and type(C_NamePlateManager) == "table" then
         if type(C_NamePlateManager.CheckNamePlateMotion) == "function" then
             pcall(C_NamePlateManager.CheckNamePlateMotion)
         end

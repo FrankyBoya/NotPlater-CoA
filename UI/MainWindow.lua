@@ -334,8 +334,8 @@ selectPage=function(key)
    -- A multiline EditBox does NOT clip itself in the 3.3.5 client. Keep it
    -- inside a ScrollFrame, and size its scroll child to the report height.
    -- The ScrollFrame clips both text and selection to its viewport.
-   local host=T:Frame(section,18,-165,1068,626);T:Border(host)
-   local viewportHeight=604
+   local host=T:Frame(section,18,-205,1068,586);T:Border(host)
+   local viewportHeight=564
    local viewport=CreateFrame('ScrollFrame',nil,host)
    viewport:SetPoint('TOPLEFT',host,'TOPLEFT',8,-9)
    viewport:SetPoint('BOTTOMRIGHT',host,'BOTTOMRIGHT',-29,9)
@@ -375,7 +375,7 @@ selectPage=function(key)
    host:EnableMouseWheel(true)
    host:SetScript('OnMouseWheel',function(_,delta)move(-delta*60)end)
    T:IconButton(host,'arrow_up',1040,-6,20,20,function()move(-60)end)
-   T:IconButton(host,'arrow_down',1040,-598,20,20,function()move(60)end)
+   T:IconButton(host,'arrow_down',1040,-558,20,20,function()move(60)end)
    updateReportScroll=function(value)
     measure:SetText(value)
     -- GetStringHeight handles wrapped lines; extra space keeps the last
@@ -412,7 +412,7 @@ selectPage=function(key)
    local perf=NP.db.profile.performance or {}
    NP.db.profile.performance=perf
    local modes={'balanced','adaptive','raid','quality'}
-   local captions={balanced='Balanced',adaptive='Adaptive (24+ plates)',raid='Raid Performance',quality='Quality'}
+   local captions={balanced='Balanced',adaptive='Adaptive',raid='Maximum Performance',quality='Maximum Quality'}
    local index=1
    for i,k in ipairs(modes) do if k==perf.mode then index=i end end
    local modeButton
@@ -423,8 +423,20 @@ selectPage=function(key)
     if NP.CoANativeSkin then NP.CoANativeSkin:MarkAllDirty() end
     refresh()
    end)
-   T:Checkbox(section,447,-54,perf.diagnostics==true,function(v) perf.diagnostics=v and true or false end)
-   txt(section,'Measure update cost',14,T.white,487,-51,265,32)
+   local levels={'off','basic','detailed'};local levelNames={off='Off',basic='Basic',detailed='Detailed'};local level=perf.diagnosticsLevel or (perf.diagnostics and 'detailed' or 'off')
+   local diagButton;diagButton=T:Button(section,'Diagnostics: '..(levelNames[level] or level),447,-51,290,34,function()
+    local i=1;for j,v in ipairs(levels) do if v==level then i=j end end
+    level=levels[i%3+1];perf.diagnosticsLevel=level;perf.diagnostics=level=='detailed';if D then D:ClearFrameInterval() end;diagButton.label:SetText('Diagnostics: '..(levelNames[level] or level));refresh()
+   end)
+   local rates={'adaptive','120','60','30','unlimited'};local rateNames={adaptive='Adaptive',['120']='120 Hz',['60']='60 Hz',['30']='30 Hz',unlimited='Unlimited'};local rate=perf.glowRate or 'adaptive'
+   local glowButton;glowButton=T:Button(section,'Glow rate: '..(rateNames[rate] or rate),18,-101,245,34,function()
+    local i=1;for j,v in ipairs(rates) do if v==rate then i=j end end
+    rate=rates[i%#rates+1];perf.glowRate=rate;glowButton.label:SetText('Glow rate: '..(rateNames[rate] or rate));refresh()
+   end)
+   local budgetButton;budgetButton=T:Button(section,('Update budget: %.1f ms'):format(tonumber(perf.updateBudget) or 2),275,-101,245,34,function()
+    perf.updateBudget=(tonumber(perf.updateBudget) or 2)+.5;if perf.updateBudget>5 then perf.updateBudget=.5 end
+    budgetButton.label:SetText(('Update budget: %.1f ms'):format(perf.updateBudget));refresh()
+   end)
    T:Button(section,'Reset Counters',760,-51,165,34,function()if D then D:Reset() end;refresh()end)
    local toggleModeButton
    toggleModeButton=T:Button(section,'View: Full Report',860,-107,235,32,function()
@@ -432,7 +444,49 @@ selectPage=function(key)
     toggleModeButton.label:SetText(diagnosticReportMode=='full' and 'View: Full Report' or 'View: Support Snapshot')
     refresh()
    end)
-   txt(section,'Support Snapshot: client, addons, rules, events and incident summary. Full Report includes timings.',13,T.muted,18,-104,840,34)
+   local clearArmed=false;local clearButton
+   clearButton=T:Button(section,'Clear Error History',535,-101,160,34,function()
+    if not clearArmed then clearArmed=true;clearButton.label:SetText('Confirm clear');return end
+    clearArmed=false;if D then D:ClearErrorHistory() end;clearButton.label:SetText('Clear Error History');refresh()
+   end)
+   local testPanel=T:Panel(section,18,-205,1068,586,'Performance Test Mode');testPanel:SetFrameLevel(section:GetFrameLevel()+20);testPanel:EnableMouse(true);testPanel:Hide()
+   txt(testPanel,'Temporarily disable features without changing the saved profile. Apply outside combat; counters reset for each test.',15,T.muted,22,-42,1010,46)
+   local labels={native='NotPlater native skin',health='Health Bar (visuals)',cast='Cast Bar',buffs='Buffs',debuffs='Debuffs',glow='Glow Engine',stacking='Native smooth stacking',threat='Threat updates',range='Range checks'}
+   local checked,selection={},{}
+   local status=txt(testPanel,'',14,T.gold,22,-395,1010,50)
+   local function setSelection(disabled)
+    for _,k in ipairs(D.testComponents) do
+     selection[k]=not (disabled and disabled[k]);local c=checked[k]
+     if c then c:SetChecked(selection[k]);if selection[k] then c.mark:Show() else c.mark:Hide() end end
+    end
+   end
+   local presets={{'Full profile',{}},{'Without Glow',{glow=true}},{'Without stacking',{stacking=true}},{'Without auras',{buffs=true,debuffs=true}},{'Minimal',{cast=true,buffs=true,debuffs=true,glow=true,threat=true,range=true}},{'Native only',{native=true}}}
+   for i,item in ipairs(presets) do
+    local preset=item[2];T:Button(testPanel,item[1],22+(i-1)*168,-100,158,34,function()setSelection(preset)end)
+   end
+   for i,k in ipairs(D.testComponents) do
+    local key=k;local x=22+((i-1)%3)*338;local y=-168-math.floor((i-1)/3)*60
+    checked[key]=T:Checkbox(testPanel,x,y,true,function(v)selection[key]=v end)
+    txt(testPanel,labels[key],15,T.white,x+34,y+1,300,28)
+   end
+   txt(testPanel,'Native only stops the NotPlater skin, not the addon itself. Smooth stacking test changes only the native smooth-stacking CVar; health toggle hides visuals, not all health reads.',13,T.muted,22,-338,1010,48)
+   local function applyTest(disabled)
+    local ok,reason=D:SetTestComponents(disabled)
+    if ok then testPanel:Hide();refresh() else status:SetText(reason or 'Could not apply test') end
+   end
+   T:Button(testPanel,'Apply test / Reset counters',22,-470,280,36,function()
+    local disabled={};for _,k in ipairs(D.testComponents) do if not selection[k] then disabled[k]=true end end;applyTest(disabled)
+   end)
+   T:Button(testPanel,'Restore profile',316,-470,220,36,function()applyTest({})end)
+   T:Button(testPanel,'Cancel',550,-470,140,36,function()testPanel:Hide()end)
+   T:Button(section,'Test Mode',706,-101,142,34,function()
+    setSelection(D.testDisabled);status:SetText('Currently disabled: '..D:TestDescription());testPanel:Show()
+   end)
+   for i,item in ipairs({{'prioritizeTarget','Prioritize target'},{'prioritizeCasts','Prioritize casts'},{'prioritizeAuras','Prioritize aura events'},{'reduceBackground','Adaptive background'}}) do
+    local field,label=item[1],item[2];local x=18+(i-1)*267
+    T:Checkbox(section,x,-151,perf[field]~=false,function(v) perf[field]=not not v end)
+    txt(section,label,13,T.white,x+38,-150,225,32)
+   end
   else
    txt(section,'Select a nearby NPC as your target and press Refresh. This is a matching-rules inspector, not an exact color solver.',13,T.muted,18,-103,1050,32)
   end

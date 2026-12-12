@@ -1,6 +1,6 @@
 ## Interface: 30300
 ## Title: NotPlater - CoA Edition
-## Version: 1.1.0-CoA
+## Version: 1.1.1-CoA
 ## Notes: Customizable nameplates for ArdenWow / Conquest of Azeroth (3.3.5 client)
 ## Author: RichSteini (original); Frankyboya (Frankysun) (CoA Edition)
 ## SavedVariables: NotPlaterDB

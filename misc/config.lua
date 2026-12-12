@@ -386,10 +386,10 @@ local function NotifyAuraOptions()
 	end
 end
 
-local function RefreshAuraModule()
+local function RefreshAuraModule(g,layout)
 	local module = NotPlater.Auras
 	if module and module.ApplyProfile then
-		module:ApplyProfile()
+		module:ApplyProfile(g,layout)
 	end
 end
 
@@ -999,7 +999,7 @@ end
 local function DrawMinimapTooltip()
     local tooltip = GameTooltip
     tooltip:ClearLines()
-    tooltip:AddDoubleLine("NotPlater", NotPlater.revision or "1.1.0-CoA")
+    tooltip:AddDoubleLine("NotPlater", NotPlater.revision or "1.1.1-CoA")
     tooltip:AddLine(" ")
     tooltip:AddLine(L["|cffeda55fLeft-Click|r to toggle the config window"], 0.2, 1, 0.2)
     tooltip:AddLine(L["|cffeda55fRight-Click|r to toggle the simulator frame"], 0.2, 1, 0.2)
@@ -2269,8 +2269,37 @@ local function LoadOptions()
 		name = WithCategoryIcon("nameText", L["Name Text"]),
 		get = GetValue,
 		set = SetValue,
-		args = NotPlater.ConfigPrototypes.NameText
+		args = DeepCopyTable(NotPlater.ConfigPrototypes.NameText)
 	}
+    -- Keep the main editor's existing font, position and shadow settings
+    -- reachable as tabs when adding Friendly Names. Do not alter the shared
+    -- NameText prototype used by per-rule name replacement editors.
+    for _,key in ipairs({'general','position','shadow'}) do
+        options.args.nameText.args[key].inline=false
+    end
+    local friendlyFont = NotPlater.ConfigPrototypes.NameText.general.args.name
+    local friendlyBorder = NotPlater.ConfigPrototypes.NameText.general.args.border
+    local function friendlyToggle(info,value)
+        SetValue(info,value)
+        if value and NotPlater.CoANativeSkin and not NotPlater.CoANativeSkin:EnableFriendlyNameplates() then
+            NotPlater:Print(L['Friendly names visibility reminder'])
+        end
+    end
+    options.args.nameText.args.friendlyNames = {
+        type='group',order=10,name=L['Friendly Names'],args={
+            help={type='description',order=0,name=L['Friendly names help']},
+            players={type='toggle',order=1,name=L['Friendly Player - Name Only'],desc=L['Friendly players name only help'],set=friendlyToggle},
+            npcs={type='toggle',order=2,name=L['Friendly NPC - Name Only'],desc=L['Friendly NPCs name only help'],set=friendlyToggle},
+            showFriends={type='execute',order=3,name=L['Enable Friendly Nameplates'],func=function()
+                if NotPlater.CoANativeSkin and not NotPlater.CoANativeSkin:EnableFriendlyNameplates() then NotPlater:Print(L['Friendly names visibility reminder']) end
+            end},
+            name={type='select',order=4,name=L['Font'],values=friendlyFont.values},
+            size={type='range',order=5,name=L['Size'],min=8,max=32,step=1},
+            border={type='select',order=6,name=L['Border'],values=friendlyBorder.values},
+            yOffset={type='range',order=7,name=L['Y Offset'],min=-60,max=60,step=1},
+            npcColor={type='color',order=8,name=L['Friendly NPC Name Color'],hasAlpha=false},
+        }
+    }
 	options.args.levelText = {
 		order = 4,
 		type = "group",
@@ -3704,7 +3733,7 @@ local function LoadOptions()
         if not target then return end
         if select('#',...)>0 then
             target[key]=select('#',...)>1 and {...} or select(1,...)
-            RefreshAuraModule();NotifyAuraOptions();return
+            RefreshAuraModule(which);NotifyAuraOptions();return
         end
         local v=target[key];if type(v)=='table' and type(v[1])=='number' then return unpack(v) end
         return v
@@ -3726,7 +3755,7 @@ local function LoadOptions()
         end
         return result
     end
-    local function glowOptions(getRoot, categories)
+    local function glowOptions(getRoot, categories, which)
         local args={}
         for i,pair in ipairs(categories) do
             local key,label=pair[1],pair[2]
@@ -3736,7 +3765,7 @@ local function LoadOptions()
             local fields={}
             local specs={{'enabled','Enable','toggle'},{'style','Style','select'},{'color','Color','color'},{'thickness','Thickness','range',1,8,1},{'spread','Spread / dash length','range',1,12,1},{'alpha','Intensity','range',0,1,.05},{'speed','Animation speed','range',.1,5,.1}}
             for j,spec in ipairs(specs) do
-                local field=spec[1];local o={order=j,name=L[spec[2]] or spec[2],type=spec[3],get=function()local v=cfg()[field];if type(v)=='table' then return unpack(v) end;return v end,set=function(_,...)cfg()[field]=select('#',...)>1 and {...} or select(1,...);RefreshAuraModule();if NotPlater.CoANativeSkin then NotPlater.CoANativeSkin:MarkAllDirty(true);NotPlater.CoANativeSkin:RefreshSimulatorPreview() end end}
+                local field=spec[1];local o={order=j,name=L[spec[2]] or spec[2],type=spec[3],get=function()local v=cfg()[field];if type(v)=='table' then return unpack(v) end;return v end,set=function(_,...)cfg()[field]=select('#',...)>1 and {...} or select(1,...);if which then RefreshAuraModule(which,false) elseif NotPlater.CoANativeSkin then NotPlater.CoANativeSkin:MarkAllDirty();NotPlater.CoANativeSkin:RefreshSimulatorPreview() end end}
                 if o.type=='select' then o.values={static=L['Static Border'] or 'Static Border',soft=L['Soft Glow'] or 'Soft Glow',pulse=L['Pulse Glow'] or 'Pulse Glow',pixel=L['Pixel Glow'] or 'Pixel Glow'} elseif o.type=='range' then o.min,o.max,o.step=spec[4],spec[5],spec[6] elseif o.type=='color' then o.hasAlpha=false end
                 fields[field]=o
             end
@@ -3752,7 +3781,7 @@ local function LoadOptions()
         root.set=function(info,...)return independent(which,info,...)end
         local a=root.args
         a.rules={type='group',name='Aura Rules',order=3,args={editor=NotPlater:InlineRuleTable(which==1 and 'auraDebuff' or 'auraBuff')}}
-        a.general.args.maxAuras={type='range',name=L['Maximum visible auras'] or 'Maximum visible auras',order=4.5,min=1,max=40,step=1,get=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras or 20 end,set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras=v;RefreshAuraModule()end}
+        a.general.args.maxAuras={type='range',name=L['Maximum visible auras'] or 'Maximum visible auras',order=4.5,min=1,max=40,step=1,get=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras or 20 end,set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).general.maxAuras=v;RefreshAuraModule(which,false)end}
         a.general.args.stackSimilarAuras={type='toggle',name=L['Stack similar auras'] or 'Stack similar auras',order=5}
         a.general.args.mergeByOwner={type='toggle',name=L['Merge only auras from the same caster'] or 'Merge only auras from the same caster',order=5.5}
         a.general.args.sortAuras={type='toggle',name=L['Sort auras'] or 'Sort auras',order=6}
@@ -3767,7 +3796,7 @@ local function LoadOptions()
                 local k=field
                 local function settings() return NotPlater:NormalizeAuraTracking(NotPlater:AuraSettings(NotPlater.db.profile,which),which) end
                 opt.get=function() return settings()[k]~=false end
-                opt.set=function(_,v) settings()[k]=not not v;RefreshAuraModule();NotifyAuraOptions() end
+                opt.set=function(_,v) settings()[k]=not not v;RefreshAuraModule(which,false);NotifyAuraOptions() end
                 opt.disabled=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).tracking.mode=='MANUAL' end
             end
         end
@@ -3778,13 +3807,13 @@ local function LoadOptions()
         a.borderColors.args.dispellable={type='color',name='Dispellable',order=10,hasAlpha=true}
         a.borderColors.args.enrage={type='color',name='Enrage',order=11,hasAlpha=true}
         a.borderColors.args.borderStyle.get=function()return NotPlater:AuraSettings(NotPlater.db.profile,which).border.style end
-        a.borderColors.args.borderStyle.set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).border.style=v;RefreshAuraModule()end
-        a.glow=glowOptions(function()return NotPlater:AuraSettings(NotPlater.db.profile,which)end,categories)
+        a.borderColors.args.borderStyle.set=function(_,v)NotPlater:AuraSettings(NotPlater.db.profile,which).border.style=v;RefreshAuraModule(which,false)end
+        a.glow=glowOptions(function()return NotPlater:AuraSettings(NotPlater.db.profile,which)end,categories,which)
         local function dispel() return NotPlater:AuraSettings(NotPlater.db.profile,which).dispel end
-        local dd={mode={type='select',name=L['Dispel glow mode'] or 'Dispel glow mode',order=1,values={all=L['All reported dispel types'] or 'All reported dispel types',player=L['Player can dispel (configured spells)'] or 'Player can dispel (configured spells)',custom=L['Custom aura list'] or 'Custom aura list',off='Off'},get=function()return dispel().mode end,set=function(_,v)dispel().mode=v;RefreshAuraModule()end},
+        local dd={mode={type='select',name=L['Dispel glow mode'] or 'Dispel glow mode',order=1,values={all=L['All reported dispel types'] or 'All reported dispel types',player=L['Player can dispel (configured spells)'] or 'Player can dispel (configured spells)',custom=L['Custom aura list'] or 'Custom aura list',off='Off'},get=function()return dispel().mode end,set=function(_,v)dispel().mode=v;RefreshAuraModule(which,false)end},
           help={type='description',name='Player mode requires verified spell IDs that remove this aura type. Only learned spells are matched. Buffs use hostile purge; Debuffs use friendly cleanse. This is capability, not cooldown/range or immunity.',order=0}}
         for i,k in ipairs({'list','Magic','Enrage','Poison','Curse','Disease'}) do
-            local field=k;dd[field]={type='input',multiline=3,name=field=='list' and 'Custom aura IDs / names' or field..' dispel spell IDs',order=i+2,get=function()return dispel()[field] or '' end,set=function(_,v)dispel()[field]=v;NotPlater.AuraDispel:Invalidate();RefreshAuraModule()end}
+            local field=k;dd[field]={type='input',multiline=3,name=field=='list' and 'Custom aura IDs / names' or field..' dispel spell IDs',order=i+2,get=function()return dispel()[field] or '' end,set=function(_,v)dispel()[field]=v;NotPlater.AuraDispel:Invalidate();RefreshAuraModule(which,false)end}
         end
         a.glow.args.dispel={type='group',name=L['Dispel detection'] or 'Dispel detection',order=0,args=dd}
         local smart={}
@@ -3805,7 +3834,7 @@ local function LoadOptions()
             local function settings()return NotPlater:AuraSettings(NotPlater.db.profile,which).smart end
             smart[field]={type=kind,name=L[spec[2]] or spec[2],desc=L[spec[3]],order=i*2,multiline=kind=='input' and 4 or nil,
                 get=function()local v=settings()[field];if v~=nil then return v end;return kind=='range' and 1 or (kind=='input' and '' or false)end,
-                set=function(_,v)settings()[field]=v;RefreshAuraModule()end}
+                set=function(_,v)settings()[field]=v;RefreshAuraModule(which,false)end}
             if kind=='range' then smart[field].min=.5;smart[field].max=1;smart[field].step=.05 end
             smart[field..'Help']={type='description',name=L[spec[3]],order=i*2+1}
         end
@@ -4359,7 +4388,7 @@ register:SetScript("OnShow", function(self)
 		args = {
 			help = {
 				type = "description",
-				name = sformat("NotPlater %s is a feature rich nameplate addon based on Nameplates Modifier (Design inspired by Plater).", NotPlater.revision or "1.1.0-CoA"),
+				name = sformat("NotPlater %s is a feature rich nameplate addon based on Nameplates Modifier (Design inspired by Plater).", NotPlater.revision or "1.1.1-CoA"),
 			},
 		},
 	})

@@ -111,4 +111,5 @@ function NP:NormalizeAuraProfile(profile)
         end end
     end
     profile.auraSchemaVersion=2
+    if self.NormalizePerformanceProfile then self:NormalizePerformanceProfile(profile) end
 end

@@ -23,7 +23,7 @@ function V:Compare(a,b)
  return 0
 end
 function V:Installed()
- local _,_,_,s=parse(NP.revision);return s or '1.1.0-CoA'
+ local _,_,_,s=parse(NP.revision);return s or '1.1.1-CoA'
 end
 function V:Settings()
  local g=NP.db.global

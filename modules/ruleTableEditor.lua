@@ -97,10 +97,12 @@ local function refreshArgs()
         for k,v in pairs(fresh) do target[k]=v end
     end
 end
-local function changed()
+local function changed(mode)
     refreshArgs()
     if NP.CoANativeSkin then
-        NP.CoANativeSkin:MarkAllDirty(true)
+        if mode=='auraBuff' or mode=='auraDebuff' then NP.CoANativeSkin:InvalidateAuraGroup(mode=='auraDebuff' and 1 or 2,false)
+        elseif mode=='cast' or mode=='interrupt' then NP.CoANativeSkin:MarkAllDirty()
+        else NP.CoANativeSkin:MarkAllDirty(true) end
         if NP.CoANativeSkin.RefreshSimulatorPreview then NP.CoANativeSkin:RefreshSimulatorPreview() end
     end
     local reg=LibStub and LibStub('AceConfigRegistry-3.0', true)
@@ -133,7 +135,7 @@ local function write(mode, rows)
     if mode~='auraBuff' and mode~='auraDebuff' then
         cfg[legacy[mode]]=table.concat(list,(mode=='interrupt' or mode=='boss') and ';' or '\n')
     end
-    changed()
+    changed(mode)
 end
 NP.RuleTableAPI={Read=read,Write=write}
 local function label(mode, field)

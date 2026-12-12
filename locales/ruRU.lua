@@ -557,3 +557,14 @@ NotPlaterLocals["Tracking help: magic"] = "Разрешает Magic. Включ�
 NotPlaterLocals["Tracking help: enrage"] = "Разрешает бафы Enrage, определённые клиентом, через обычные фильтры. Не принуждает их отображаться."
 NotPlaterLocals["Tracking help: cc"] = "Разрешает эффекты из Smart Auras > Crowd Control текущей группы. Это не автоматический список всех заклинаний контроля."
 NotPlaterLocals["Tracking help: priority"] = "Обычным аурам нужны разрешённый источник и тип неймплейта. Blacklist/Hide запрещают; Extra/Force Show обходят обычные фильтры. Show обходит цель и категорию после проверки источника. Smart Auras и лимиты отображения могут скрывать эффекты."
+
+-- Friendly Name Only settings
+L["Friendly Names"] = "Имена союзников"
+L["Friendly Player - Name Only"] = "Дружественные игроки — только имя"
+L["Friendly NPC - Name Only"] = "Дружественные NPC — только имя"
+L["Friendly names help"] = "Показывает имена союзников с контуром вместо обычных полос. Игроки окрашены по классу, NPC — выбранным ниже цветом. Включите дружественные неймплейты в игре (Shift+V). Для неотмеченных типов сохраняются обычные неймплейты."
+L["Friendly players name only help"] = "Показывает только полное имя дружественного игрока в цвете его класса. Противники не изменяются."
+L["Friendly NPCs name only help"] = "Показывает только полное имя дружественных NPC, включая питомцев, если клиент создаёт их неймплейты."
+L["Enable Friendly Nameplates"] = "Включить дружественные неймплейты"
+L["Friendly NPC Name Color"] = "Цвет имени дружественного NPC"
+L["Friendly names visibility reminder"] = "Включите дружественные неймплейты вне боя (Shift+V)."

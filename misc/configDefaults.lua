@@ -37,7 +37,7 @@ function NotPlater:LoadDefaultConfig()
 	self.defaults = {
 		global = {},
 		profile = {
-            performance = {mode='balanced', diagnostics=false},
+            performance = {mode='balanced', diagnostics=false, glowRate='adaptive', updateBudget=2, prioritizeTarget=true, prioritizeCasts=true, prioritizeAuras=true, reduceBackground=true},
             dynamicExecute = {legacyMigrated=false,enable=false, markers=true, thresholds='35', specThresholds='', markerWidth=1, markerColor={1,.85,.1,1}, highlight=true, borderWidth=2, borderColor={1,.65,.1,1}},
             smartAuras = {enable=false, cc='', defensive='', offensive='', ownScale=1, otherScale=.8, hidePermanent=false, hideUnderLoad=false, separateImportant=false},
             smartNameplates = {enable=false, keepElites=true, hideHealthText=true, hideName=false, hideRange=true, importantOnly=true},
@@ -460,6 +460,7 @@ function NotPlater:LoadDefaultConfig()
                 },
 			},
 			nameText = {
+                friendlyNames = {players=false,npcs=false,name='Arial Narrow',size=14,border='THICKOUTLINE',yOffset=0,npcColor={1,1,1,1}},
 				general = {
 					enable = true,
 					useClassColor = false,

@@ -564,3 +564,14 @@ NotPlaterLocals["Tracking help: magic"] = "Allows Magic buffs. Enable together w
 NotPlaterLocals["Tracking help: enrage"] = "Allows client-reported Enrage buffs through ordinary filters. Does not force them to appear."
 NotPlaterLocals["Tracking help: cc"] = "Allows effects listed in this group’s Smart Auras > Crowd Control. This is not an automatic list of all control spells."
 NotPlaterLocals["Tracking help: priority"] = "Ordinary auras need both a source and a nameplate type enabled. Blacklist/Hide win; Extra/Force Show bypass ordinary filters. Show bypasses target/category after the source check. Smart Auras and display limits may still hide effects."
+
+-- Friendly Name Only settings
+NotPlaterLocals["Friendly Names"] = "Friendly Names"
+NotPlaterLocals["Friendly Player - Name Only"] = "Friendly Players — Name Only"
+NotPlaterLocals["Friendly NPC - Name Only"] = "Friendly NPCs — Name Only"
+NotPlaterLocals["Friendly names help"] = "Show friendly units as outlined names instead of full bars. Players always use class colors; NPCs use the color below. Friendly nameplates must be enabled in the game (Shift+V). Unchecked unit types retain normal nameplates."
+NotPlaterLocals["Friendly players name only help"] = "Show only the full class-colored name of friendly players. Hostile players are unchanged."
+NotPlaterLocals["Friendly NPCs name only help"] = "Show only the full name of friendly NPCs, including friendly non-player pets if the client provides their plates."
+NotPlaterLocals["Enable Friendly Nameplates"] = "Enable Friendly Nameplates"
+NotPlaterLocals["Friendly NPC Name Color"] = "Friendly NPC Name Color"
+NotPlaterLocals["Friendly names visibility reminder"] = "Enable friendly nameplates outside combat (Shift+V)."
